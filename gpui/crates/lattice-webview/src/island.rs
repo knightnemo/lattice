@@ -70,7 +70,7 @@
 //! is held while a turn runs or waits, since the turn's tool calls for the
 //! window pass through its page.
 
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use gpui::{
@@ -80,14 +80,13 @@ use gpui::{
 };
 use gpui_webview::WebView;
 use lattice_ui::ActiveLattice as _;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     bridge::{self, Inbound, Outbound},
     files::FileScope,
     held::hold,
-    keys,
-    masked::Masked,
+    masked::{IslandShape, Masked},
     native::{insert_text, native_frame, native_page_focused, page_undo_script},
     navigation::{FrameOrigins, exact_origin},
     protocol::{self, Bundle, Served},
@@ -95,11 +94,13 @@ use crate::{
     theme::{IslandTheme, theme_payload},
 };
 
+mod above;
 mod build;
 mod file_drops;
 mod page_focus;
 mod windows;
 
+use above::Above;
 use windows::activation;
 pub(crate) use windows::update_in_home;
 
@@ -228,6 +229,10 @@ pub struct Island {
     /// The page's own zoom over the window's interface size
     /// ([`Island::set_page_zoom`]), which a page built again takes too.
     page_zoom: f64,
+    /// Where the shown page may be seen ([`Island::shape`]).
+    shape: Rc<RefCell<Option<IslandShape>>>,
+    /// The GPUI surface over the page ([`Island::surface_above`]).
+    above: Option<Above>,
     _inbox: Option<Task<()>>,
     _drops: Option<Task<()>>,
     /// The page's view taking AppKit's keyboard (`native::watch_keyboard`).
@@ -242,9 +247,16 @@ pub struct Island {
 impl Island {
     pub fn new(config: IslandConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let served = Served::new(config.bundle.clone(), config.files.clone());
-        let subscriptions = vec![cx.observe_global::<lattice_ui::LatticeTheme>(|this, cx| {
-            this.push_theme(cx);
-        })];
+        let subscriptions = vec![
+            cx.observe_global::<lattice_ui::LatticeTheme>(|this, cx| {
+                this.push_theme(cx);
+            }),
+            cx.on_release(|this: &mut Self, cx| {
+                if let Some(above) = this.above.take() {
+                    above.remove(cx);
+                }
+            }),
+        ];
         Registry::add(cx.entity().downgrade(), cx);
         Self {
             config,
@@ -271,6 +283,8 @@ impl Island {
             stats: IslandStats::default(),
             file_drops: false,
             page_zoom: 1.,
+            shape: Rc::default(),
+            above: None,
             _inbox: None,
             _drops: None,
             _keyboard: None,
@@ -496,6 +510,9 @@ impl Island {
             return;
         }
         self.webview = None;
+        if let Some(above) = self.above.take() {
+            above.remove(cx);
+        }
         self.handle = None;
         self._inbox = None;
         self._keyboard = None;
@@ -676,39 +693,6 @@ impl Island {
         }
     }
 
-    /// Whether the page holds the window's keyboard, as the platform says;
-    /// `None` where it cannot say.
-    fn native_focus(&self, cx: &App) -> Option<bool> {
-        let webview = self.webview.as_ref()?;
-        native_page_focused(webview.read(cx))
-    }
-
-    /// The page took or gave up the keyboard: GPUI's focus moves to the
-    /// island with it, so the app's key context is the island's, and the
-    /// page learns which of the keys typed in it are the app's.
-    fn set_page_focused(&mut self, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.page_focused != focused;
-        self.page_focused = focused;
-        if focused && let Some(webview) = &self.webview {
-            let handle = webview.read(cx).focus_handle(cx);
-            if !handle.is_focused(window) {
-                window.focus(&handle, cx);
-            }
-            // The island is the focused node now, so the key context stack
-            // is the one its keys resolve in.
-            // Sent on every focus: a page built again after a hibernation
-            // starts without it, and the keymap may have changed meanwhile.
-            let relay: Vec<String> = keys::relay_set(&window.context_stack(), cx)
-                .into_iter()
-                .collect();
-            self.deliver(Outbound::event("host:relay", json!(relay)));
-            self.stats.relay = relay;
-        }
-        if changed {
-            cx.emit(IslandEvent::Focus(focused));
-        }
-    }
-
     /// The file bridge's own request: `files:read-text`, of a granted file.
     fn answer_files(&self, kind: &str, payload: &Value) -> Option<Result<Value, String>> {
         if kind != "files:read-text" {
@@ -729,27 +713,6 @@ impl Island {
                 .map(Value::String)
                 .map_err(|error| format!("{error:#}")),
         )
-    }
-
-    /// Hand AppKit's first responder back to GPUI when GPUI's focus is no
-    /// longer the page's but the page still has the keyboard.
-    fn sync_native_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(webview) = &self.webview else {
-            return;
-        };
-        let handle = webview.read(cx).focus_handle(cx);
-        if self.page_focused && !handle.is_focused(window) {
-            // Only while the page's view still has it: another page's view
-            // that has just taken it (a click from the Agent's composer into
-            // the HTML preview) keeps it, or GPUI would show the preview
-            // focused while its keys went to GPUI's view.
-            if self.native_focus(cx) != Some(false)
-                && let Err(error) = webview.read(cx).focus_parent()
-            {
-                log::warn!("{}: focus_parent: {error}", self.config.name);
-            }
-            self.page_focused = false;
-        }
     }
 }
 
@@ -794,6 +757,7 @@ impl Render for Island {
         let shown = self.revealed && self.page_ready;
         let page_ready = self.page_ready;
         let webview = self.webview.clone();
+        let shape = self.shape.clone();
         div()
             .id(ElementId::Name(self.config.name.clone()))
             .key_context("Island")
@@ -808,8 +772,10 @@ impl Render for Island {
             }))
             .when_some(webview, |this, webview| {
                 this.child(Masked {
-                    child: webview.into_any_element(),
+                    child: webview.clone().into_any_element(),
                     hidden: !shown,
+                    webview,
+                    shape,
                 })
             })
     }

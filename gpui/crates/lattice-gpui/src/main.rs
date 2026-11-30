@@ -55,6 +55,10 @@ mod project;
 mod recents;
 mod research_art;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+// Many e2e modules run on macOS only (`#![cfg(target_os = "macos")]`, see
+// `scenario/e2e/registry.rs`), so elsewhere the scenario hooks, mocks and
+// re-exports only they call are unused here.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 mod scenario;
 mod screen_color;
 mod search;

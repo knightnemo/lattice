@@ -329,6 +329,7 @@ pub(crate) fn window_showing_except(
 
 /// The window showing the project at `root`, and its shell, for a scenario.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn shell_showing(
     root: &std::path::Path,
     cx: &App,
@@ -460,6 +461,8 @@ impl Shell {
         self.workspace.read(cx).engine().min_width() + WORKSPACE_SIDES
     }
 
+    // Elsewhere nothing follows the early return, which only macOS needs.
+    #[cfg_attr(not(target_os = "macos"), allow(clippy::needless_return))]
     fn apply_minimum_size(&self, window: &mut Window, cx: &mut Context<Self>) {
         let layout = self.layout_minimum_width(cx);
         let screen = window

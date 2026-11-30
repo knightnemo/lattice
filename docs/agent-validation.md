@@ -341,9 +341,17 @@ free, the disk was under its floor, a crash) counts as a failure. A nightly fail
 step that fails there and is pre-existing joins
 `scripts/gpui-e2e-known-failures.json` as below. `gh workflow run
 nightly-e2e.yml` runs it by hand. GitHub delays scheduled runs and sometimes
-drops them, so backup crons fire at 19:47 and 21:17 UTC; their `due` job lets
-one run only when no run of the workflow (scheduled or by hand, not
-cancelled) has started since 18:00 UTC.
+drops them, so backup crons fire at 19:47 and 21:17 UTC. A night that ends
+green ran its whole scenario once: the `due` job (`scripts/nightly-due.mjs`)
+lets a run go only when no run of the workflow since 18:00 UTC that night ran
+its e2e job to success, and once one has, no later run of the night starts a
+second full e2e. A run that skipped its e2e, was cancelled or failed proves
+nothing about the night, so the night's later runs retry it, one full
+scenario per cron. A skipped run says so in its own summary and in a warning
+annotation on it (a job's name cannot carry a `needs` expression), so a green
+tick never stands for a scenario that did not run. A run by hand takes the
+same gate, so a second one the same night skips; `-f force=true` runs it
+anyway.
 
 ### A review round's GPUI e2e, and the main baseline
 

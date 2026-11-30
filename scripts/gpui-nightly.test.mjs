@@ -118,15 +118,19 @@ describe("gpui-nightly: the workflow", () => {
     expect(workflow).not.toMatch(/run: .*inapp-lock/);
     expect(readFileSync(new URL("./gpui-nightly.mjs", import.meta.url), "utf8")).toMatch(/"--chunks", String\(CHUNKS\)/);
     expect(workflow).toMatch(/if: \$\{\{ !cancelled\(\) \}\}\n(.*\n){0,3}\s+run: node scripts\/gpui-nightly\.mjs report/);
+    // The due gate reads this job's conclusion as the night's proof, so the
+    // report must not be able to fail it: that would cost a second full run.
+    expect(workflow).toMatch(/continue-on-error: true\n\s+env:\n\s+GH_TOKEN: \$\{\{ github\.token \}\}\n\s+run: node scripts\/gpui-nightly\.mjs report/);
     expect(workflow).toMatch(/issues: write/);
     // The build tree check runs before the lock, with a short timeout of its own.
     expect(workflow).toMatch(/- name: Reach the shared build tree\n\s+timeout-minutes: 2\n/);
   });
 
-  it("backs its cron up, and a backup runs only when no run started since 18:00 UTC", () => {
+  it("backs its cron up, and the due job lets a run go only by the nightly gate", () => {
     expect(workflow.match(/- cron: "\d+ (\d+) \* \* \*"/g)).toHaveLength(3);
     expect(workflow).toMatch(/e2e:\n\s+needs: due\n\s+if: needs\.due\.outputs\.run == 'true'\n/);
-    expect(workflow).toMatch(/if \[ "\$EVENT" != schedule \]; then echo run=true/);
+    // What a night is, and which run takes it, is scripts/nightly-due.mjs's.
+    expect(workflow).toMatch(/run: node scripts\/nightly-due\.mjs/);
     expect(workflow).toMatch(/actions: read/);
   });
 });

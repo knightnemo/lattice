@@ -224,6 +224,7 @@ impl Run {
         }
         pdf_step!(self.outline(cx, steps));
         pdf_step!(self.navigation_and_zoom(cx, steps));
+        pdf_step!(self.page_at_the_displays_resolution(cx, steps));
         pdf_step!(self.pdf_scrollbar(cx, steps));
         pdf_step!(self.find_in_pdf(cx, steps));
         pdf_step!(self.page_draft(cx, steps));
@@ -497,6 +498,110 @@ impl Run {
         Ok(())
     }
 
+    /// The live PDF's page image is at the display's own resolution: the
+    /// image's pixel width is the page's logical width times the window's
+    /// scale factor, so the GPU shows it pixel for pixel and text is sharp.
+    ///
+    /// The crew's Macs are all 1x, where that holds for any image the pane
+    /// asks for at the page's logical width, so the check makes the window
+    /// 2x itself: `Window::set_interface_zoom(2)` draws every logical pixel
+    /// at two device pixels exactly as a Retina display does, and the image
+    /// must double with it — and fall back when the zoom goes away, which a
+    /// cache keyed without the factor would not. Because that factor is
+    /// relative to the display's own, the check runs at 50%, where the page
+    /// stays under `MAX_PAGE_PIXELS` at four device pixels per point too (a
+    /// 2x Mac doubles the factor again, and a capped page is meant to be
+    /// softer than its device pixels). A zoom rather than a fit keeps the
+    /// page's logical width the same through the factor change, which a
+    /// fitted page follows the window's width out of.
+    async fn page_at_the_displays_resolution(
+        &self,
+        cx: &mut AsyncApp,
+        steps: &mut Steps,
+    ) -> Result<()> {
+        const ZOOM: f32 = 0.5;
+        let view = self.live_view(cx);
+        // Where the steps before left it, to go back to: the drags that
+        // follow drag across the whole page, which a zoomed page is too wide
+        // for in the dock.
+        let (was_scale, was_fit) = self.with_view(cx, |view, _, _| (view.scale(), view.fit()))?;
+        self.with_view(cx, |view, _, cx| view.zoom_to(ZOOM, None, None, cx))?;
+        let one = self.page_raster_at_rest(cx, &view).await;
+        let (one_factor, one_width, one_density) = (one.factor, one.width, one.density);
+        let before = one.settled();
+        self.with_window(cx, |_, window, cx| {
+            window.set_interface_zoom(2., cx);
+            window.refresh();
+        })?;
+        let two = self.page_raster_at_rest(cx, &view).await;
+        let doubled = two.settled()
+            && (two.factor - 2. * one_factor).abs() < 0.01
+            && two.width.abs_diff(2 * one_width) <= 1;
+        self.with_window(cx, |_, window, cx| {
+            crate::interface_zoom::apply(window, cx);
+            window.refresh();
+        })?;
+        let back = self.page_raster_at_rest(cx, &view).await;
+        let restored = back.settled()
+            && (back.factor - one_factor).abs() < 0.01
+            && back.width.abs_diff(one_width) <= 1;
+        let scale = self.with_view(cx, |view, _, _| view.scale())?;
+        self.with_view(cx, |view, _, cx| view.zoom_to(was_scale, None, was_fit, cx))?;
+        self.pause(cx, Duration::from_millis(600)).await;
+        steps.check(
+            "PDF: the page image is at the display's own resolution, and follows a 2x one",
+            before && doubled && restored,
+            json!({
+                "scale": scale,
+                "one_device_pixel": { "factor": one_factor, "image_width": one_width, "density": one_density },
+                "two_device_pixels": { "factor": two.factor, "image_width": two.width, "density": two.density },
+                "restored": { "factor": back.factor, "image_width": back.width, "density": back.density },
+            }),
+        );
+        Ok(())
+    }
+
+    /// What the live PDF's page in view is drawn from now: the window's device
+    /// pixels per logical pixel, the image's own width, and the image pixels
+    /// per logical pixel those give.
+    fn page_raster_now(&self, cx: &mut AsyncApp, view: &Entity<PdfView>) -> PageRasterReading {
+        self.with_window(cx, |_, window, cx| {
+            let view = view.read(cx);
+            let page = view.visible_pages().start;
+            PageRasterReading {
+                factor: window.scale_factor(),
+                width: view
+                    .page_image(page)
+                    .map(|(image, _)| image.size(0).width.0 as u32)
+                    .unwrap_or(0),
+                density: view.image_density(page).unwrap_or(0.),
+            }
+        })
+        .unwrap_or(PageRasterReading {
+            factor: 0.,
+            width: 0,
+            density: 0.,
+        })
+    }
+
+    /// The same, once a page image at the window's own resolution has
+    /// arrived: a zoom or a factor change draws the previous image until the
+    /// new one lands, a frame or two later.
+    async fn page_raster_at_rest(
+        &self,
+        cx: &mut AsyncApp,
+        view: &Entity<PdfView>,
+    ) -> PageRasterReading {
+        let started = std::time::Instant::now();
+        loop {
+            let reading = self.page_raster_now(cx, view);
+            if reading.settled() || started.elapsed() > Duration::from_secs(10) {
+                return reading;
+            }
+            self.pause(cx, Duration::from_millis(80)).await;
+        }
+    }
+
     async fn page_window(&self, cx: &mut AsyncApp, steps: &mut Steps) -> Result<()> {
         // Through every page, one at a time, then the last.
         for page in 0..12 {
@@ -622,6 +727,22 @@ fn capture_screen_once() {
             Ok(status) => log::warn!("screencapture exited with {status}"),
             Err(error) => log::warn!("screencapture: {error}"),
         }
+    }
+}
+
+/// A page's image as drawn: the window's device pixels per logical pixel,
+/// the image's own width in pixels, and the image pixels per logical pixel.
+struct PageRasterReading {
+    factor: f32,
+    width: u32,
+    density: f32,
+}
+
+impl PageRasterReading {
+    /// The image is the page's logical width at the window's own resolution:
+    /// one image pixel per device pixel, so nothing is resampled.
+    fn settled(&self) -> bool {
+        self.width > 0 && self.factor > 0. && (self.density - self.factor).abs() < 0.02
     }
 }
 

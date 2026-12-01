@@ -28,9 +28,10 @@ use gpui::{
 use language::OffsetUtf16;
 use lattice_ui::ActiveLattice as _;
 
-use super::{EditorPanel, EditorPanelEvent};
+use super::{DocumentView, EditorPanel, EditorPanelEvent};
 use crate::{
     file_tree::DraggedEntry,
+    floats::drag::DraggedFloat,
     papers::drag::DraggedPaper,
     shell::drops::{EditorTake, classify, editor_take},
 };
@@ -109,7 +110,9 @@ impl EditorPanel {
     pub fn drop_lit(&self, cx: &App) -> (Option<DropLit>, bool) {
         let hover = self.drop_hover.borrow();
         (
-            hover.lit.filter(|_| DraggedEntry::dropping(cx)),
+            hover
+                .lit
+                .filter(|_| DraggedEntry::dropping(cx) || DraggedFloat::dragging(cx)),
             hover.caret.is_some(),
         )
     }
@@ -120,8 +123,10 @@ impl EditorPanel {
         let entry_hover = hover.clone();
         let paths_hover = hover.clone();
         let inserts = self.inserts_figures();
-        // A paper from the Papers list (`papers.rs`).
-        self.wire_paper_drops(element, cx)
+        // A paper from the Papers list (`papers.rs`), and a float from the
+        // Floats panel (`crate::floats`).
+        let element = self.wire_float_drops(self.wire_paper_drops(element, cx), cx);
+        element
             .on_drag_move(cx.listener(
                 move |this, event: &gpui::DragMoveEvent<DraggedEntry>, window, cx| {
                     let inside = event.bounds.contains(&event.event.position);
@@ -180,7 +185,10 @@ impl EditorPanel {
         canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
-                if !DraggedEntry::dropping(cx) && !DraggedPaper::dragging(cx) {
+                if !DraggedEntry::dropping(cx)
+                    && !DraggedPaper::dragging(cx)
+                    && !DraggedFloat::dragging(cx)
+                {
                     return;
                 }
                 let hover = hover.borrow();
@@ -243,5 +251,70 @@ fn paint_ring(window: &mut Window, bounds: Bounds<Pixels>, accent: Hsla, ring: f
             accent.opacity(glow * falloff * falloff),
             gpui::BorderStyle::Solid,
         ));
+    }
+}
+
+impl EditorPanel {
+    /// The editor's handlers for a float's drag, on its root element.
+    pub(super) fn wire_float_drops(&self, element: Div, cx: &mut Context<Self>) -> Div {
+        element
+            .on_drag_move(cx.listener(
+                |this, event: &gpui::DragMoveEvent<DraggedFloat>, window, cx| {
+                    let inside = event.bounds.contains(&event.event.position);
+                    let over = inside
+                        .then(|| this.float_source_at(event.event.position, cx))
+                        .flatten();
+                    let mut hover = this.drop_hover.borrow_mut();
+                    hover.lit = over.map(|_| DropLit::Insert);
+                    hover.caret = over.and_then(|_| {
+                        this.offset_under(event.event.position, window, cx)
+                            .and_then(|offset| this.caret_before(offset, window, cx))
+                    });
+                    drop(hover);
+                    cx.notify();
+                },
+            ))
+            .on_drop(cx.listener(|this, dragged: &DraggedFloat, window, cx| {
+                this.float_dropped(dragged, window.mouse_position(), window, cx);
+            }))
+    }
+
+    /// Whether a float dropped at `position` lands in this editor's source:
+    /// a `.tex` file shown as source, writable, under the pointer.
+    fn float_source_at(&self, position: Point<Pixels>, cx: &gpui::App) -> Option<()> {
+        if self.document_view() == Some(DocumentView::Preview) {
+            return None;
+        }
+        let editor = self.editor().read(cx);
+        let writable = !editor.read_only(cx)
+            && editor
+                .last_bounds()
+                .is_some_and(|bounds| bounds.contains(&position));
+        (writable && self.relative().to_ascii_lowercase().ends_with(".tex")).then_some(())
+    }
+
+    /// A float let go over the editor: `\ref{label}` at the pointer, undone
+    /// with ⌘Z as typing is.
+    fn float_dropped(
+        &mut self,
+        dragged: &DraggedFloat,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        *self.drop_hover.borrow_mut() = DropHover::default();
+        let root = self.project.read(cx).root().to_path_buf();
+        let Some(label) = dragged.resolve(&root).map(str::to_string) else {
+            return;
+        };
+        if self.float_source_at(position, cx).is_none() {
+            return;
+        }
+        let Some(at) = self.offset_under(position, window, cx) else {
+            return;
+        };
+        let text = format!("\\ref{{{label}}}");
+        let caret = at + text.len();
+        self.replace_range(at, at, &text, caret, window, cx);
     }
 }

@@ -1,0 +1,48 @@
+#: lattice-gpui/src/floats/panel.rs
+msgid "A figure or table needs a label to be listed here."
+msgstr "图或表需要带有 label，才会列在这里。"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "Copy \\ref{…}"
+msgstr "复制 \\ref{…}"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "Copy label"
+msgstr "复制 label"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "Figure"
+msgstr "图片"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "Filter figures and tables…"
+msgstr "筛选图与表…"
+
+#: lattice-gpui/src/shell/commands/submission.rs
+#: lattice-gpui/src/floats/panel.rs
+msgid "Floats"
+msgstr "浮动体"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "No caption"
+msgstr "无标题"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "No figures or tables yet"
+msgstr "还没有图或表"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "No figures yet"
+msgstr "还没有图"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "No floats match this filter"
+msgstr "没有符合这一筛选的浮动体"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "No tables yet"
+msgstr "还没有表"
+
+#: lattice-gpui/src/floats/panel.rs
+msgid "Tables"
+msgstr "表格"

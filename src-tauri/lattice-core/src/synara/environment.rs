@@ -1,8 +1,16 @@
-//! The environment the sidecar's provider CLIs need from the writer's own
-//! setup, which a Finder or Dock launch does not inherit: proxy settings and
-//! provider endpoints and keys. Three layers, the first to name a variable
-//! wins: what Lattice itself was launched with, what the login shell exports
+//! The environment the sidecar's provider CLIs and git children need from the
+//! writer's own setup, which a Finder or Dock launch does not inherit: proxy
+//! settings, provider endpoints and keys, and the login shell's `PATH` and
+//! `SSH_AUTH_SOCK`. Three layers, the first to name a variable wins: what
+//! Lattice itself was launched with, what the login shell exports
 //! (`shell_env`), then the macOS system proxy (`proxy`).
+//!
+//! `PATH` is the exception, and is merged rather than shadowed: the login
+//! shell's entries come first, ahead of whatever Lattice was launched with, so
+//! git finds a Homebrew credential helper while a Finder launch's system
+//! folders still follow it (#1450). git's other need, `SSH_AUTH_SOCK`, is the
+//! shell's whenever it has one: a launch may carry the socket of an agent that
+//! has gone since.
 //!
 //! Values never reach a log; Settings receives them redacted (`report`).
 
@@ -68,6 +76,14 @@ const PROVIDERS: &[&str] = &[
     "PERPLEXITY",
 ];
 const PROVIDER_SUFFIXES: &[&str] = &["_API_KEY", "_BASE_URL", "_API_BASE"];
+/// The writer's git setup, which the sidecar's own git children need and a
+/// Finder launch never sees (#1450): the search path holding a credential
+/// helper installed outside `/usr/bin` (`/opt/homebrew/bin`, `/usr/local/bin`),
+/// and the socket of the agent holding the key for a passphrase-protected one.
+/// Synara spawns git with its own environment (`GitCore.ts`) and disables
+/// terminal prompts, so a helper or agent it cannot see is a push that can
+/// neither authenticate nor ask.
+const LOGIN_SHELL_NAMES: &[&str] = &["PATH", "SSH_AUTH_SOCK"];
 
 /// Whether `name` is one the agent takes from the writer's environment.
 pub(super) fn is_inherited(name: &str) -> bool {
@@ -76,6 +92,29 @@ pub(super) fn is_inherited(name: &str) -> bool {
         || PROVIDER_SUFFIXES.iter().any(|suffix| {
             name.strip_suffix(suffix).is_some_and(|provider| PROVIDERS.contains(&provider))
         })
+}
+
+/// Whether `name` may come from the login shell: what `is_inherited` gives it
+/// and never Lattice's own launch, plus git's two.
+pub(super) fn is_from_login_shell(name: &str) -> bool {
+    is_inherited(name) || LOGIN_SHELL_NAMES.contains(&name)
+}
+
+/// The login shell's `PATH` ahead of the one Lattice was launched with, each
+/// entry once: a helper in the writer's own folders is then found, while a
+/// Finder launch's system folders still are. `None` when the shell gave no
+/// `PATH`, which leaves the launch's own in place.
+fn merged_path(shell: Option<&str>, launch: Option<&str>) -> Option<String> {
+    let mut entries: Vec<&str> = shell?.split(':').filter(|entry| !entry.is_empty()).collect();
+    if entries.is_empty() {
+        return None;
+    }
+    for entry in launch.unwrap_or_default().split(':').filter(|entry| !entry.is_empty()) {
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    Some(entries.join(":"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,7 +176,7 @@ impl AgentEnvironment {
         // `vars()` would panic on a value that is not UTF-8.
         let launch = std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-            .filter(|(name, _)| is_inherited(name))
+            .filter(|(name, _)| is_from_login_shell(name))
             .collect();
         Self::layered(launch, shell, proxy::system_proxy())
     }
@@ -149,11 +188,28 @@ impl AgentEnvironment {
             Ok(variables) => (variables, None),
             Err(error) => (BTreeMap::new(), Some(error)),
         };
+        // Read before the layers are merged: the shell's `PATH` is prepended
+        // to the launch's, and only a shell that gave one replaces it.
+        let path = merged_path(
+            shell.get("PATH").map(String::as_str),
+            launch.get("PATH").map(String::as_str),
+        );
+        // git's two are the shell's when it has them, even where Lattice's own
+        // launch carried a value: a launch can hold the socket of an agent
+        // that has since gone (a terminal's, a forwarded one), and git then
+        // authenticates against nothing while a live agent is right there.
+        let socket = shell.get("SSH_AUTH_SOCK").filter(|socket| !socket.is_empty()).cloned();
         let mut base = BTreeMap::new();
         for (layer, source) in [(launch, Source::Launch), (shell, Source::Shell)] {
             for (name, value) in layer {
                 base.entry(name).or_insert(Variable { value, source });
             }
+        }
+        if let Some(value) = path {
+            base.insert("PATH".to_string(), Variable { value, source: Source::Shell });
+        }
+        if let Some(value) = socket {
+            base.insert("SSH_AUTH_SOCK".to_string(), Variable { value, source: Source::Shell });
         }
         let mut environment = Self { variables: BTreeMap::new(), base, shell_error };
         environment.variables = environment.with_system_proxy(system.as_ref());
@@ -201,6 +257,13 @@ impl AgentEnvironment {
 
     pub(super) fn len(&self) -> usize {
         self.variables.len()
+    }
+
+    /// Whether the sidecar's `PATH` came from the login shell rather than
+    /// Lattice's own launch, so a start that fell back can be told apart in
+    /// the log.
+    pub(super) fn path_from_login_shell(&self) -> bool {
+        self.variables.get("PATH").is_some_and(|path| path.source == Source::Shell)
     }
 
     pub(super) fn shell_error(&self) -> Option<ShellError> {
@@ -385,6 +448,106 @@ mod tests {
             "SYNARA_HOME",
         ] {
             assert!(!is_inherited(name), "{name}");
+        }
+    }
+
+    /// git's two come from the login shell, and nothing else joins them there.
+    #[test]
+    fn the_login_shell_gives_the_sidecars_git_its_search_path_and_agent() {
+        for name in ["PATH", "SSH_AUTH_SOCK", "HTTPS_PROXY", "ANTHROPIC_API_KEY"] {
+            assert!(is_from_login_shell(name), "{name}");
+        }
+        for name in ["HOME", "SHELL", "GIT_DIR", "GIT_ASKPASS", "GITHUB_TOKEN"] {
+            assert!(!is_from_login_shell(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_shells_search_path_comes_first_and_each_entry_once() {
+        assert_eq!(
+            merged_path(
+                Some("/opt/homebrew/bin:/usr/bin:/bin"),
+                Some("/usr/bin:/bin:/usr/sbin:/sbin")
+            ),
+            Some("/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string())
+        );
+        assert_eq!(
+            merged_path(Some("/usr/bin:/bin"), Some("/usr/bin:/bin")),
+            Some("/usr/bin:/bin".to_string())
+        );
+        assert_eq!(
+            merged_path(Some("/opt/homebrew/bin::/usr/bin"), None),
+            Some("/opt/homebrew/bin:/usr/bin".to_string())
+        );
+        // No shell `PATH` to take: Lattice's own stays as it is.
+        assert_eq!(merged_path(None, Some("/usr/bin:/bin")), None);
+        assert_eq!(merged_path(Some(""), Some("/usr/bin:/bin")), None);
+        assert_eq!(merged_path(Some(":"), Some("/usr/bin:/bin")), None);
+    }
+
+    /// #1450: a Finder launch's sidecar must reach the writer's credential
+    /// helper and ssh-agent, as git in their terminal does.
+    #[test]
+    fn a_finder_launch_gives_the_sidecars_git_the_writers_helper_and_agent() {
+        let shell = map(&[
+            ("PATH", "/opt/homebrew/bin:/usr/bin:/bin"),
+            ("SSH_AUTH_SOCK", "/private/tmp/com.apple.launchd.agent/Listeners"),
+        ]);
+        let launch = map(&[("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")]);
+        let environment = AgentEnvironment::layered(launch, Ok(shell), None);
+        let mut command = Command::new("git");
+        environment.apply(&mut command);
+        let env = command_env(&command);
+        assert_eq!(env["PATH"], "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        assert_eq!(env["SSH_AUTH_SOCK"], "/private/tmp/com.apple.launchd.agent/Listeners");
+        assert!(environment.path_from_login_shell());
+        let report = serde_json::to_value(environment.report("zsh".into(), true, false)).unwrap();
+        let path = report["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|variable| variable["name"] == "PATH")
+            .unwrap();
+        assert_eq!(path["source"], "shell");
+    }
+
+    /// A shell that cannot be read leaves the search path exactly as Lattice
+    /// had it, and the report says so.
+    #[test]
+    fn a_shell_that_fails_leaves_the_search_path_as_lattice_had_it() {
+        let launch = map(&[("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")]);
+        let environment = AgentEnvironment::layered(launch, Err(ShellError::Timeout), None);
+        let mut command = Command::new("git");
+        environment.apply(&mut command);
+        assert_eq!(command_env_entry(&command, "PATH"), None, "the sidecar inherits Lattice's own");
+        assert!(!environment.path_from_login_shell());
+    }
+
+    /// A launch can carry an agent socket that is gone by now (a terminal's, a
+    /// forwarded one); the shell's live one is the one git may use.
+    #[test]
+    fn the_login_shells_agent_wins_over_a_launch_that_carried_one() {
+        let dead = |socket: Option<&str>| {
+            let mut launch = map(&[("PATH", "/usr/bin:/bin")]);
+            if let Some(socket) = socket {
+                launch.insert("SSH_AUTH_SOCK".to_string(), socket.to_string());
+            }
+            launch
+        };
+        let shell = map(&[("PATH", "/opt/homebrew/bin:/usr/bin"), ("SSH_AUTH_SOCK", "/live.sock")]);
+        for launch in [dead(Some("/gone.sock")), dead(Some("")), dead(None)] {
+            let environment = AgentEnvironment::layered(launch, Ok(shell.clone()), None);
+            let mut command = Command::new("git");
+            environment.apply(&mut command);
+            assert_eq!(command_env(&command)["SSH_AUTH_SOCK"], "/live.sock");
+        }
+        // With none of its own, a launch's socket is left as it was, inherited
+        // untouched, whether the shell has no variable or an empty one.
+        for shell in [map(&[]), map(&[("SSH_AUTH_SOCK", "")])] {
+            let environment = AgentEnvironment::layered(dead(Some("/gone.sock")), Ok(shell), None);
+            let mut command = Command::new("git");
+            environment.apply(&mut command);
+            assert_eq!(command_env_entry(&command, "SSH_AUTH_SOCK"), None);
         }
     }
 

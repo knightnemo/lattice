@@ -64,6 +64,7 @@ pub mod templates;
 pub(crate) mod test_support;
 mod tree;
 mod typst_root;
+mod write;
 
 pub use agent_folder::{
     agent_folder, may_widen_to, projects_inside, set_agent_folder,
@@ -159,6 +160,7 @@ pub use tree::{project_tree_path_visible, scan_tree, tree_files, TreeView};
 pub use tree::{read_file, stat_file, ProjectFileStat};
 pub(crate) use typst_root::including_typst_root;
 pub use typst_root::is_typst_path;
+pub use write::{writable_path, write_text};
 // Fixtures for other modules' tests.
 #[cfg(test)]
 pub use {

@@ -11,6 +11,15 @@ import { OPEN_SLIDE_CONFIG, transformOpenSlideAgentEntryPoints } from "./agent-c
 import { createAgentActivityChannel, transformOpenSlideAgentPresence } from "./agent-presence.mjs";
 import { DECK_ERROR_OVERLAY_MODULE, DECK_ERROR_OVERLAY_SOURCE } from "./deck-error-overlay.mjs";
 import { moduleFilePath, replaceRequired, requireContract } from "./patch-contract.mjs";
+import {
+  createBootstrapDocument,
+  createOpenSlideSessionScript,
+} from "./bootstrap.mjs";
+import { transformOpenSlideEditorStyles } from "./editor-styles.mjs";
+import { transformOpenSlideHomeChrome } from "./home-chrome.mjs";
+import { transformOpenSlidePresentBar } from "./present-bar-patch.mjs";
+import { transformOpenSlideToolbar } from "./toolbar-patch.mjs";
+import { handlePresentBarRequest } from "./present-bar.mjs";
 import { transformOpenSlideConnectionCopy } from "./locale-copy.mjs";
 import { PREBUNDLED_DEPENDENCIES } from "./prebundled-dependencies.mjs";
 
@@ -35,126 +44,11 @@ const MUTATION_ROUTE_PREFIXES = [
   "/__slides",
 ];
 
-const LATTICE_EDITOR_STYLES = `
-
-/* Open Slide uses brand for editor interactions: the Present button, active
-   page number, selected thumbnail, resize affordance, and focus indicators.
-   Lattice's subtle active surface gives those controls a light-gray treatment;
-   destructive/status colors remain semantically distinct. */
-:root {
-  --brand: var(--accent);
-  --brand-foreground: var(--accent-foreground);
-  --brand-soft: var(--accent);
-  --ring: var(--muted-foreground);
-  --sidebar-ring: var(--muted-foreground);
-}
-
-/* Keep small labels such as the active page number legible while backgrounds
-   and selection outlines use the lighter active surface above. */
-.text-brand {
-  color: var(--muted-foreground);
-}
-
-/* The split Present control is a flat Lattice surface. Open Slide's brand
-   button adds a bottom shadow that reads as a stray border, and brightens an
-   already-light neutral on hover. Preserve only the divider between halves. */
-[data-lattice-present] > button {
-  box-shadow: none;
-  filter: none;
-}
-[data-lattice-present] > button + button {
-  box-shadow: inset 1px 0 0 oklch(0 0 0 / 0.12);
-}
-[data-lattice-present] > button:hover {
-  background: color-mix(in oklch, var(--brand) 94%, black);
-  filter: none;
-}
-[data-lattice-present] > button:active {
-  background: color-mix(in oklch, var(--brand) 90%, black);
-  filter: none;
-}
-
-/* Comment mode outlines its targets in brand, which the light active surface
-   above leaves nearly invisible on a white page. Draw those outlines in the
-   edit overlay's blue instead; the pins and buttons keep Lattice's surface. */
-[data-comment-layer] .border-brand {
-  border-color: var(--color-blue-500);
-}
-[data-comment-layer] .border-brand\\/70 {
-  border-color: color-mix(in oklch, var(--color-blue-500) 70%, transparent);
-}
-[data-comment-layer] .border-brand\\/50 {
-  border-color: color-mix(in oklch, var(--color-blue-500) 50%, transparent);
-}
-[data-comment-layer] .bg-brand\\/10 {
-  background-color: color-mix(in oklch, var(--color-blue-500) 10%, transparent);
-}
-[data-comment-layer] .bg-brand\\/5 {
-  background-color: color-mix(in oklch, var(--color-blue-500) 5%, transparent);
-}
-
-/* The save action sits inside an already elevated card. Its brand variant's
-   extra bottom shadow reads as a dark border rather than useful depth. */
-[data-lattice-save-card] [data-variant="brand"] {
-  box-shadow: none;
-  filter: none;
-}
-
-/* Match Lattice's quiet, hover-revealed PDF and editor scrollbar. */
-@media (pointer: fine) {
-  [data-slot="scroll-area"]:has([data-slot="scroll-area-viewport"] aside)
-    > [data-slot="scroll-area-scrollbar"] {
-    padding: 0;
-    border: 0;
-    opacity: 0;
-    transition: opacity 120ms ease-out 160ms;
-  }
-  [data-slot="scroll-area"]:has([data-slot="scroll-area-viewport"] aside)
-    > [data-slot="scroll-area-scrollbar"][data-hovering],
-  [data-slot="scroll-area"]:has([data-slot="scroll-area-viewport"] aside)
-    > [data-slot="scroll-area-scrollbar"][data-scrolling] {
-    opacity: 1;
-    transition-duration: 160ms;
-    transition-delay: 0ms;
-  }
-  [data-slot="scroll-area"]:has([data-slot="scroll-area-viewport"] aside)
-    > [data-slot="scroll-area-scrollbar"] > [data-slot="scroll-area-thumb"] {
-    flex: none;
-    width: 4px;
-    margin: 8px auto;
-    transform: translateX(-2px);
-    background: color-mix(in srgb, var(--foreground) 8%, transparent);
-    transition: background-color 160ms ease-in-out, width 160ms ease-in-out;
-  }
-  [data-slot="scroll-area"]:has([data-slot="scroll-area-viewport"] aside)
-    > [data-slot="scroll-area-scrollbar"]:hover > [data-slot="scroll-area-thumb"] {
-    width: 6px;
-    background: color-mix(in srgb, var(--foreground) 12%, transparent);
-  }
-  [data-slot="scroll-area"]:has([data-slot="scroll-area-viewport"] aside)
-    > [data-slot="scroll-area-scrollbar"] > [data-slot="scroll-area-thumb"]:active {
-    background: color-mix(in srgb, var(--foreground) 16%, transparent);
-  }
-}
-`;
-
 function sendJson(res, status, body, headers = {}) {
   res.writeHead(status, { ...headers, "content-type": "application/json" }).end(JSON.stringify(body));
 }
 
-export function transformOpenSlideEditorStyles(source, id) {
-  const modulePath = moduleFilePath(id);
-  if (!modulePath.endsWith("/@open-slide/core/src/app/styles.css")) return null;
-  const fontImport = '@import "@fontsource-variable/geist";';
-  requireContract(source, [fontImport, '"Geist Variable"'], "editor font");
-  const withLatticeFont = source
-    .replace(fontImport, '@import "@fontsource-variable/inter";')
-    .replaceAll('"Geist Variable"', '"Inter Variable"');
-  // Tailwind scans files on disk, not the transformed TSX. Include this file
-  // explicitly so Lattice-only utilities also exist in the staged runtime.
-  const overridesSource = JSON.stringify(path.join(RUNTIME_ROOT, "server.mjs").replaceAll("\\", "/"));
-  return `${withLatticeFont}\n@source ${overridesSource};\n${LATTICE_EDITOR_STYLES}`;
-}
+export { transformOpenSlideEditorStyles };
 
 export function transformOpenSlideThumbnailRail(source, id) {
   const modulePath = moduleFilePath(id);
@@ -347,123 +241,7 @@ export function transformOpenSlideSelection(source, id) {
       if (changed) setSelection(next);`);
 }
 
-export function transformOpenSlideToolbar(source, id) {
-  const modulePath = moduleFilePath(id);
-  if (!modulePath.endsWith("/@open-slide/core/src/app/routes/slide.tsx")) return null;
-  const presentGroup = '<div className="inline-flex items-stretch">';
-  const badgeCall = "{import.meta.env.DEV && <AgentConnectedBadge />}";
-  const badgeStart = "function AgentConnectedBadge() {";
-  const badgeEnd = "function SelectionReporter() {";
-  const selectionReporter = `function SelectionReporter() {
-  const { selected } = useInspector();
-  useEffect(() => {
-    if (!import.meta.hot) return;
-    const selection = selected
-      ? {
-          line: selected.line,
-          column: selected.column,
-          tagName: selected.anchor.tagName.toLowerCase(),
-          text: (selected.anchor.textContent ?? '').replace(/\\s+/g, ' ').trim().slice(0, 120),
-        }
-      : null;
-    import.meta.hot.send('open-slide:current', { selection });
-  }, [selected]);
-  return null;
-}`;
-  const menuModes = `  const { active, toggle, panelOpen, panelHidden, togglePanel } = useInspector();
-  return (
-    <>
-      <DropdownMenuGroup>
-        <DropdownMenuRadioGroup
-          value={active ? 'edit' : 'preview'}
-          onValueChange={(value) => {
-            if ((value === 'edit') !== active) toggle();
-          }}
-        >
-          <DropdownMenuRadioItem value="preview">{t.inspector.previewMode}</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="edit">{t.inspector.editMode}</DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>`;
-  requireContract(source, [
-    presentGroup,
-    badgeCall,
-    badgeStart,
-    badgeEnd,
-    selectionReporter,
-    menuModes,
-  ], "toolbar layout");
-  let transformed = source.replace(
-    presentGroup,
-    '<div data-lattice-present className="inline-flex items-stretch">',
-  );
-  // Below 640 px the mode switcher moves into the More menu, which upstream
-  // never taught the comment mode: the menu shows Preview while commenting and
-  // cannot leave it. Lattice's editor pane is often that narrow, so offer all
-  // three modes there.
-  transformed = transformed.replace(menuModes, `  const { mode, setMode, active, panelOpen, panelHidden, togglePanel } = useInspector();
-  return (
-    <>
-      <DropdownMenuGroup>
-        <DropdownMenuRadioGroup
-          value={mode}
-          onValueChange={(value) => setMode(value as typeof mode)}
-        >
-          <DropdownMenuRadioItem value="preview">{t.inspector.previewMode}</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="edit">{t.inspector.editMode}</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="comment">{t.inspector.commentMode}</DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>`);
-  transformed = transformed.replace(
-    badgeCall,
-    "{import.meta.env.DEV && <AgentConnectionWarning />}",
-  );
-  const start = transformed.indexOf(badgeStart);
-  const end = transformed.indexOf(badgeEnd, start);
-  const warning = `function AgentConnectionWarning() {
-  const t = useLocale();
-  const connected = useAgentSocketConnected();
-  if (connected) return null;
-  return (
-    <TooltipProvider delay={200}>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              className="ml-1 flex shrink-0 cursor-help items-center gap-1.5 rounded-[3px] border border-hairline bg-card px-1.5 py-0.5 text-[10.5px] text-foreground/85 outline-none transition-colors duration-150 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/30"
-            >
-              <span aria-hidden className="relative inline-flex size-1.5 rounded-full bg-rose-500" />
-              {t.slide.agentDisconnected}
-            </button>
-          }
-        />
-        <TooltipContent
-          side="bottom"
-          align="start"
-          className="w-max max-w-[min(520px,calc(100vw-2rem))] text-center leading-relaxed"
-        >
-          {t.slide.agentDisconnectedTooltip}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  );
-}
-
-`;
-  transformed = `${transformed.slice(0, start)}${warning}${transformed.slice(end)}`;
-  return transformed.replace(
-    selectionReporter,
-    selectionReporter
-      .replace(".slice(0, 120)", ".slice(0, 12_000)")
-      .replace(
-        "const { selected } = useInspector();",
-        "const { slideId, selected, pendingCount, comments } = useInspector();",
-      )
-      .replace(
-        "{ selection });",
-        "{ slideId, selection, pendingEdits: pendingCount > 0, pendingComments: comments });",
-      )
-      .replace("}, [selected]);", "}, [comments, pendingCount, selected, slideId]);"),
-  );
-}
+export { transformOpenSlideToolbar };
 
 export function transformOpenSlideAssets(source, id) {
   const modulePath = moduleFilePath(id);
@@ -646,279 +424,7 @@ export async function listAssets(slideId: string): Promise<AssetEntry[]> {
   return transformed;
 }
 
-export function transformOpenSlideHomeChrome(source, id) {
-  const modulePath = moduleFilePath(id);
-  let transformed = source;
-  const remove = (fragment) => {
-    transformed = replaceRequired(transformed, fragment, "", "home chrome");
-  };
-  const removeRange = (start, end) => {
-    const startIndex = transformed.indexOf(start);
-    const endIndex = transformed.indexOf(end, startIndex + start.length);
-    if (startIndex < 0 || endIndex < 0) {
-      throw new Error("Open Slide's home chrome contract changed");
-    }
-    transformed = transformed.slice(0, startIndex) + transformed.slice(endIndex);
-  };
-
-  if (modulePath.endsWith("/@open-slide/core/src/app/routes/home.tsx")) {
-    const spaciousGrid = "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-x-6 gap-y-9 md:grid-cols-[repeat(auto-fill,minmax(300px,1fr))]";
-    requireContract(transformed, [spaciousGrid], "home content");
-    // V2 already uses compact section titles; only the card density needs an override.
-    return transformed
-      .replace(
-        spaciousGrid,
-        "grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-7 md:grid-cols-[repeat(auto-fill,minmax(220px,1fr))]",
-      );
-  }
-
-  if (modulePath.endsWith("/@open-slide/core/src/app/routes/home-shell.tsx")) {
-    remove("import { Menu } from 'lucide-react';\n");
-    remove("import { LanguageToggle } from '@/components/language-toggle';\n");
-    remove("import { ThemeToggle } from '@/components/theme-toggle';\n");
-    remove(`import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-`);
-    remove("import { CommandMenuTrigger } from '../components/command/command-menu';\n");
-    remove("import { HomeCommandMenu } from '../components/command/home-command-menu';\n");
-    remove("import { SystemViewIcon } from '../components/sidebar/folder-item';\n");
-    remove(`  const [commandOpen, setCommandOpen] = useState(false);
-  const openCommandMenu = useCallback(() => setCommandOpen(true), []);
-
-`);
-    remove("          onOpenCommandMenu={openCommandMenu}\n");
-    removeRange(
-      "          <div className=\"flex items-center justify-between border-b border-hairline bg-sidebar px-4 py-3 md:hidden\">\n",
-      "          <div\n            className={cn(\n",
-    );
-    remove(`
-      <HomeCommandMenu
-        open={commandOpen}
-        onOpenChange={setCommandOpen}
-        folders={manifest.folders}
-        titleMap={titleMap}
-        onSelectView={selectFolder}
-      />
-`);
-    const reactImport = "import { useCallback, useEffect, useMemo, useState } from 'react';\n";
-    const resizableReactImport = "import { type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';\n";
-    const homeShellStart = "export function HomeShell() {";
-    const sidebarStart = "      <div className=\"hidden md:block\">\n        <Sidebar\n";
-    const sidebarEnd = "        />\n      </div>\n\n      <div className=\"relative flex min-w-0 flex-1 flex-col md:py-2 md:pr-2\">";
-    requireContract(transformed, [
-      reactImport,
-      homeShellStart,
-      sidebarStart,
-      sidebarEnd,
-    ], "home layout");
-    const resizableSidebar = `const HOME_SIDEBAR_WIDTH_STORAGE_KEY = 'open-slide:home-sidebar-width';
-const DEFAULT_HOME_SIDEBAR_WIDTH = 264;
-const MIN_HOME_SIDEBAR_WIDTH = 200;
-const MAX_HOME_SIDEBAR_WIDTH = 480;
-const HOME_SIDEBAR_RESIZE_LABELS: Record<string, string> = {
-  en: 'Resize sidebar',
-  'zh-CN': '调整侧边栏宽度',
-  'zh-TW': '調整側邊欄寬度',
-  ja: 'サイドバーの幅を調整',
-};
-
-function readStoredHomeSidebarWidth(): number {
-  if (typeof window === 'undefined') return DEFAULT_HOME_SIDEBAR_WIDTH;
-  const raw = window.localStorage.getItem(HOME_SIDEBAR_WIDTH_STORAGE_KEY);
-  const parsed = raw == null ? Number.NaN : Number(raw);
-  if (!Number.isFinite(parsed)) return DEFAULT_HOME_SIDEBAR_WIDTH;
-  return Math.min(MAX_HOME_SIDEBAR_WIDTH, Math.max(MIN_HOME_SIDEBAR_WIDTH, parsed));
-}
-
-function ResizableHomeSidebar({ children }: { children: ReactNode }) {
-  const t = useLocale();
-  const [width, setWidth] = useState<number>(readStoredHomeSidebarWidth);
-  const [resizing, setResizing] = useState(false);
-  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
-
-  useEffect(() => {
-    window.localStorage.setItem(HOME_SIDEBAR_WIDTH_STORAGE_KEY, String(width));
-  }, [width]);
-
-  useEffect(() => {
-    if (!resizing) return;
-    const previousCursor = document.body.style.cursor;
-    const previousUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    return () => {
-      document.body.style.cursor = previousCursor;
-      document.body.style.userSelect = previousUserSelect;
-    };
-  }, [resizing]);
-
-  const stopResize = () => {
-    dragRef.current = null;
-    setResizing(false);
-  };
-
-  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { startX: event.clientX, startWidth: width };
-    setResizing(true);
-  };
-
-  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    const next = dragRef.current.startWidth + event.clientX - dragRef.current.startX;
-    setWidth(Math.min(MAX_HOME_SIDEBAR_WIDTH, Math.max(MIN_HOME_SIDEBAR_WIDTH, next)));
-  };
-
-  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    stopResize();
-  };
-
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const step = event.shiftKey ? 32 : 8;
-    if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      event.stopPropagation();
-      setWidth((current) => Math.max(MIN_HOME_SIDEBAR_WIDTH, current - step));
-    } else if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      event.stopPropagation();
-      setWidth((current) => Math.min(MAX_HOME_SIDEBAR_WIDTH, current + step));
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      event.stopPropagation();
-      setWidth(DEFAULT_HOME_SIDEBAR_WIDTH);
-    }
-  };
-
-  return (
-    <div className="relative hidden shrink-0 md:block" style={{ width }}>
-      {children}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={HOME_SIDEBAR_RESIZE_LABELS[t.id] ?? HOME_SIDEBAR_RESIZE_LABELS.en}
-        aria-valuenow={width}
-        aria-valuemin={MIN_HOME_SIDEBAR_WIDTH}
-        aria-valuemax={MAX_HOME_SIDEBAR_WIDTH}
-        tabIndex={0}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        onLostPointerCapture={stopResize}
-        onKeyDown={onKeyDown}
-        onDoubleClick={() => setWidth(DEFAULT_HOME_SIDEBAR_WIDTH)}
-        className={cn(
-          'group/resize absolute inset-y-0 right-0 z-20 w-1.5 translate-x-1/2 cursor-col-resize touch-none outline-none',
-          'focus-visible:bg-brand/20',
-        )}
-      >
-        <span
-          aria-hidden
-          className={cn(
-            'pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-brand opacity-0 transition-opacity duration-150',
-            'group-hover/resize:opacity-100 group-focus-visible/resize:opacity-100',
-            resizing && 'opacity-100',
-          )}
-        />
-      </div>
-    </div>
-  );
-}
-
-`;
-    return transformed
-      .replace(reactImport, resizableReactImport)
-      .replace(homeShellStart, `${resizableSidebar}${homeShellStart}`)
-      .replace(sidebarStart, "      <ResizableHomeSidebar>\n        <Sidebar\n")
-      .replace(sidebarEnd, sidebarEnd.replace("</div>", "</ResizableHomeSidebar>"));
-  }
-
-  if (modulePath.endsWith("/@open-slide/core/src/app/components/sidebar/sidebar.tsx")) {
-    remove("import logo from '@/assets/open-slide.svg';\n");
-    remove("import { COMMAND_MENU_SHORTCUT } from '../command/command-menu';\n");
-    remove("import { SidebarFooter } from './sidebar-footer';\n");
-    remove("  onOpenCommandMenu,\n");
-    remove("  onOpenCommandMenu: () => void;\n");
-    removeRange(
-      "      <div className=\"flex items-center gap-2.5 px-4 pt-4 pb-3\">\n",
-      "      <div className=\"space-y-0.5 px-2\">\n",
-    );
-    remove("      <SidebarFooter />\n");
-    const fixedWidth = "relative flex h-full w-[16.5rem] shrink-0 flex-col";
-    const navigationStart = "      <div className=\"space-y-0.5 px-2\">\n";
-    requireContract(transformed, [fixedWidth, navigationStart], "home layout");
-    return transformed
-      .replace(fixedWidth, "relative flex h-full w-full shrink-0 flex-col")
-      .replace(navigationStart, "      <div className=\"space-y-0.5 px-2 pt-3\">\n");
-  }
-
-  if (modulePath.endsWith("/@open-slide/core/src/app/components/command/command-menu.tsx")) {
-    remove("import { Check, Languages, Loader2, Monitor, Moon, RotateCw, Search, Sun } from 'lucide-react';\n");
-    transformed = "import { Check, Loader2, RotateCw, Search } from 'lucide-react';\n" + transformed;
-    remove("import { useTheme } from 'next-themes';\n");
-    remove("import { LOCALE_OPTIONS, setLocale } from '@/lib/locale-store';\n");
-    remove("import { format, useLocale } from '@/lib/use-locale';\n");
-    transformed = transformed.replace(
-      "import { useRestartServer } from '@/lib/use-restart-server';\n",
-      "import { useLocale } from '@/lib/use-locale';\nimport { useRestartServer } from '@/lib/use-restart-server';\n",
-    );
-    remove("  const { theme, setTheme } = useTheme();\n");
-    remove(`    const appearance: CommandSpec[] = [
-      {
-        id: 'theme-light',
-        label: format(t.commandMenu.themeItem, { name: t.themeToggle.light }),
-        icon: <Sun />,
-        keywords: ['theme', 'light', 'appearance'],
-        active: theme === 'light',
-        run: () => setTheme('light'),
-      },
-      {
-        id: 'theme-dark',
-        label: format(t.commandMenu.themeItem, { name: t.themeToggle.dark }),
-        icon: <Moon />,
-        keywords: ['theme', 'dark', 'appearance'],
-        active: theme === 'dark',
-        run: () => setTheme('dark'),
-      },
-      {
-        id: 'theme-system',
-        label: format(t.commandMenu.themeItem, { name: t.themeToggle.system }),
-        icon: <Monitor />,
-        keywords: ['theme', 'system', 'appearance'],
-        active: theme === 'system',
-        run: () => setTheme('system'),
-      },
-      ...LOCALE_OPTIONS.map((option) => ({
-        id: \`locale-\${option.id}\`,
-        label: format(t.commandMenu.languageItem, { name: option.label }),
-        icon: <Languages />,
-        keywords: ['language', 'locale', option.id],
-        active: t.id === option.id,
-        run: () => setLocale(option.id),
-      })),
-    ];
-
-`);
-    remove("      { id: 'appearance', heading: t.commandMenu.groupAppearance, items: appearance },\n");
-    const dependencies = "  }, [t, theme, setTheme, canRestart, restarting, restartServer]);\n";
-    requireContract(transformed, [dependencies], "home chrome");
-    return transformed.replace(
-      dependencies,
-      "  }, [t, canRestart, restarting, restartServer]);\n",
-    );
-  }
-
-  return null;
-}
+export { transformOpenSlideHomeChrome };
 
 export function safeRelativePath(value) {
   if (typeof value !== "string" || value.includes("\0") || path.isAbsolute(value)) return null;
@@ -1568,9 +1074,7 @@ function safeBootstrapTarget(value) {
   }
 }
 
-function scriptJson(value) {
-  return JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
-}
+export { createBootstrapDocument, createOpenSlideSessionScript };
 
 export function isSameOriginBrowserRequest(req, host) {
   const expected = `http://${host}`;
@@ -1583,41 +1087,6 @@ export function isSameOriginBrowserRequest(req, host) {
   return req.headers["sec-fetch-site"] === "same-origin";
 }
 
-function normalizeOpenSlidePreferences(preferences = {}) {
-  return {
-    locale: preferences.locale === "en" || preferences.locale === "zh-CN"
-      ? preferences.locale
-      : null,
-    theme: preferences.theme === "light" || preferences.theme === "dark"
-      ? preferences.theme
-      : null,
-  };
-}
-
-export function createBootstrapDocument(next, preferences = {}) {
-  const normalizedPreferences = normalizeOpenSlidePreferences(preferences);
-  return `<!doctype html>
-<html><head><meta charset="utf-8"><title>Starting Open Slide</title></head>
-<body><script>
-const next = ${scriptJson(next)};
-const preferences = ${scriptJson(normalizedPreferences)};
-try {
-  if (preferences.locale) localStorage.setItem("open-slide:locale", preferences.locale);
-  if (preferences.theme) localStorage.setItem("theme", preferences.theme);
-} catch {}
-const navigate = () => location.replace(next);
-if (!("serviceWorker" in navigator)) navigate();
-else navigator.serviceWorker.getRegistrations()
-  .then((registrations) => Promise.all(registrations.map((registration) => registration.unregister())))
-  .then(navigate, navigate);
-</script></body></html>`;
-}
-
-/**
- * Where `/__lattice/preview/<slideId>` sends a browser: Open Slide's dev-only,
- * chrome-less page route. Only the page and step selectors pass through, so the
- * entry can open nothing but a preview.
- */
 function previewTarget(slideId, searchParams) {
   if (!PRESENTATION_ID_RE.test(slideId)) return null;
   const target = new URL(`/s/${slideId}/preview`, "http://127.0.0.1");
@@ -1765,39 +1234,15 @@ if (window.parent !== window) {
 }
 `;
 
-export function createOpenSlideSessionScript(sessionToken, preferences = {}) {
-  return `(() => {
-  const sessionToken = ${scriptJson(sessionToken)};
-  const preferences = ${scriptJson(normalizeOpenSlidePreferences(preferences))};
-  try {
-    if (preferences.locale) localStorage.setItem("open-slide:locale", preferences.locale);
-    if (preferences.theme) localStorage.setItem("theme", preferences.theme);
-  } catch {}
-  const nativeOpen = window.open.bind(window);
-  window.open = (value, target, features) => {
-    if (typeof value === "string") {
-      try {
-        const requested = new URL(value, location.href);
-        if (requested.origin === location.origin && requested.pathname !== "/__lattice/bootstrap") {
-          const next = requested.pathname + requested.search + requested.hash;
-          const bootstrap = new URL("/__lattice/bootstrap", location.origin);
-          bootstrap.searchParams.set("token", sessionToken);
-          bootstrap.searchParams.set("next", next);
-          value = bootstrap.href;
-        }
-      } catch {}
-    }
-    return nativeOpen(value, target, features);
-  };
-})();`;
-}
-
 export async function start({ root = process.env.OPEN_SLIDE_SHADOW_ROOT, controlToken = process.env.OPEN_SLIDE_CONTROL_TOKEN } = {}) {
   if (!root || !controlToken) throw new Error("Managed shadow root and control token are required");
   root = await fs.realpath(root);
   const cacheDir = process.env.OPEN_SLIDE_CACHE_ROOT;
   if (!cacheDir) throw new Error("Managed Vite cache root is required");
   await fs.mkdir(cacheDir, { recursive: true });
+  // The writer's presenter-bar preference outlives a presentation. The host
+  // passes its app-data folder; a bare dev launch keeps it in the Vite cache.
+  const stateRoot = process.env.OPEN_SLIDE_STATE_ROOT || path.join(cacheDir, "state");
   const sessionToken = randomBytes(32).toString("base64url");
   let server;
   // The agent screenshots this URL after it edits a page. It reuses the
@@ -2025,6 +1470,7 @@ export async function start({ root = process.env.OPEN_SLIDE_SHADOW_ROOT, control
       }
       return;
     }
+    if (await handlePresentBarRequest(req, res, url.pathname, stateRoot)) return;
     if (url.pathname === "/__lattice/assets-used" && req.method === "GET") {
       try {
         const names = await listUsedGlobalAssetNames(root, url.searchParams.get("slideId") || "");
@@ -2121,6 +1567,7 @@ export async function start({ root = process.env.OPEN_SLIDE_SHADOW_ROOT, control
             transformOpenSlideConnectionCopy,
             transformOpenSlideAssets,
             transformOpenSlideHomeChrome,
+            transformOpenSlidePresentBar,
           ]) {
             const next = transform(transformed, id);
             if (next !== null) {

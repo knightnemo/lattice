@@ -91,6 +91,18 @@ Lane worktrees, the primary checkout, the shared build tree and CI never run tha
 The pipeline's test and lint commands start with `node scripts/run-worktree-cargo-guard.mjs check`, which fails when the run worktree's `gpui/target` or `src-tauri/target` holds more than 500 MB besides the `lattice-gpui` binaries `scripts/gpui-build.mjs` copies back, and prints the `rm -rf` that frees it.
 One `CARGO_TARGET_DIR` shared by every checkout is not the fix: Cargo judges freshness by mtime and names path crates relative to the workspace root, so a worktree checked out before another's build silently reuses that build's artifacts and tests the other worktree's code.
 
+`LATTICE_BUILD_ROOT` moves a checkout's own build outputs off its disk (`scripts/lib/build-root.mjs`); unset, every path stays where it was.
+Set it to an absolute path of this checkout's own, for example `LATTICE_BUILD_ROOT=/Volumes/LatticeBuild/targets/<thread code>` on the crew's Mac mini, and `pnpm ci:local`, `pnpm gate:changed`, `scripts/windows-clippy.mjs` and `scripts/gpui-e2e-light.mjs` write under it:
+
+| Under the root | Without it | What |
+| --- | --- | --- |
+| `windows-target/` | `.tmp/windows-target` | cargo-xwin's Windows build tree, about 4 GB; `LATTICE_WINDOWS_TARGET_DIR` still wins. It is never the macOS build's target dir. |
+| `tmp/` | `.tmp/` | The gate's stage logs (`gate-changed/`), the e2e verdicts, and the `TMPDIR` `pnpm ci:local` gives every stage: each scripted GPUI run's `lattice-scenario-<pid>` folder (about 47 MB, never removed), the e2e scratch, test fixtures and Node's compile cache. |
+
+The machine-wide shared build tree and the main baseline stay at `LATTICE_GPUI_BUILD_DIR` (on the Mac mini, `~/Library/Caches/lattice-gpui-build` already links to the external disk), and the locks stay in `/tmp`.
+The copied-back `gpui/target/<profile>/lattice-gpui` (about 250 MB) stays in the checkout: the app finds the checkout's island pages, PDFium and runtimes from its binary's real path, so a binary linked in from elsewhere runs without them (the Agent, Visual and Markdown islands fail to load).
+Use one root per checkout, so gates don't write over each other's logs and verdicts; `ci:local` clears the variable for the main-baseline worktree it records in. Delete the root when the checkout is done.
+
 A `cargo test` through `scripts/gpui-build.mjs` fails as soon as one test runs past a per-test limit (300 s, or `LATTICE_GPUI_TEST_TIMEOUT_SECONDS`), naming the test, instead of holding the build lock while it loops; the limit counts from libtest's "has been running for over 60 seconds" line, so it is never under a minute.
 The build lock (`scripts/lib/gpui-lock.mjs`) prints a timestamped line on acquire and release, and a waiter prints its waiting line every minute with the holder and how long it has held.
 A waiter takes it over from a holder that died, or that has held it past 30 minutes (`LATTICE_GPUI_BUILD_LOCK_MAX_MINUTES`); a holder that was taken over leaves its successor's lock alone when it exits.
@@ -190,15 +202,17 @@ skips with that reason when the command is absent. The Mac has neither
 run: `llvm-rc` writes an empty `.res` for embed-resource's invocation, which a
 check never links, and `llvm-ar` archives with `libtool -static` for the `crs
 OUT OBJS…` cc-rs calls. Warm it takes about 2.5 minutes for the whole
-workspace; its build tree is `LATTICE_WINDOWS_TARGET_DIR`, by default
-`.tmp/windows-target` (about 4 GB), so point that at a large disk on the crew's
-Macs.
+workspace; its build tree is `LATTICE_WINDOWS_TARGET_DIR`, else
+`$LATTICE_BUILD_ROOT/windows-target`, by default `.tmp/windows-target` (about
+4 GB), so point one of them at a large disk on the crew's Macs.
 
 The GPUI e2e is the smoke flow (open, build, SyncTeX both ways, edits and ⌘S,
 autosave, a second window, the quit that saves) plus the modules the diff
 picks, through the one table from crates and paths to modules, `E2E_TABLE`
 in `scripts/ci-local-select.mjs`. A module's own scenario file picks that
-module. What every window is built from runs the whole scenario even where a
+module. `scripts/ci-local.mjs` itself takes the smoke flow alone on macOS
+(`MACOS_SMOKE`); the selector, `scripts/ci-local-select.mjs`, still takes the
+whole e2e, so a narrowed table never judges its own edit. What every window is built from runs the whole scenario even where a
 module's `covers` names it: the scenario harness, `gpui/patches/`, the
 manifests, each crate's `main.rs`/`lib.rs` and the app's `app.rs`,
 the vendored crates under `gpui/compat/` (gpui-fast, which draws every

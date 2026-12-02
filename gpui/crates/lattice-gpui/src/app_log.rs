@@ -417,6 +417,23 @@ fn append_lines(folder: &Path, lines: &[String]) {
     }
 }
 
+/// One line the page logged itself (`plugin:log|log`), as the Tauri app's log
+/// plugin writes it: the page already made the message one line of JSON, its
+/// own level among its fields, so it goes to the log file as it stands. A run
+/// with no state folder keeps nothing, as the app's own entries do.
+pub fn write_page_line(line: &str, cx: &mut App) {
+    // Queued and flushed like every other line the log writes, so the append
+    // stays off the frame that handled the page's invoke and cannot interleave
+    // with a trim (`Disk::io`).
+    global(cx).update(cx, |log, cx| {
+        let Some(disk) = &log.disk else {
+            return;
+        };
+        lock(&disk.lines).push(line.to_string());
+        log.flush(cx);
+    });
+}
+
 /// The whole lines after the middle of `bytes`. A newline byte is never
 /// inside a multi-byte character, so the cut is always on a boundary.
 fn newest_half(bytes: &[u8]) -> &[u8] {

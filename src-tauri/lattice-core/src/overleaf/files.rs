@@ -109,24 +109,42 @@ pub(super) fn is_build_output_of(path: &str, is_source: impl Fn(&str) -> bool) -
 }
 
 /// Whether `path`, one of `files`, takes no part in sync: [`is_excluded`]
-/// says so, or it is the compiled PDF or a generated bibliography beside its
-/// source.
-pub(super) fn excluded_in<V>(files: &BTreeMap<String, V>, path: &str) -> bool {
-    is_excluded(path) || is_generated_beside_source(path, |source| files.contains_key(source))
+/// says so, the writer's `.overleafignore` (`ignore`) does, or it is the
+/// compiled PDF or a generated bibliography beside its source.
+///
+/// This copy's files, Overleaf's and the agreed table are all filtered here,
+/// by the same rules, so a path left out is left out of all three: never
+/// "deleted" on one side (see `overleafignore`).
+pub(super) fn excluded_in<V>(
+    files: &BTreeMap<String, V>, path: &str, ignore: &OverleafIgnore,
+) -> bool {
+    is_excluded(path)
+        || ignore.is_ignored(path)
+        || is_generated_beside_source(path, |source| files.contains_key(source))
 }
 
 /// Drops from an agreed table the files that take part in sync no longer
 /// ([`excluded_in`], or the build PDF). Dropped, not deleted: such a file
-/// the last sync agreed on stays where it is on both sides.
-pub(super) fn retain_syncable<V>(files: &mut BTreeMap<String, V>, build_pdf: &BuildPdf) {
+/// the last sync agreed on stays where it is on both sides. Returns the
+/// entries `ignore` dropped.
+pub(super) fn retain_syncable<V>(
+    files: &mut BTreeMap<String, V>, build_pdf: &BuildPdf, ignore: &OverleafIgnore,
+) -> BTreeMap<String, V> {
     let left_out: Vec<String> = files
         .keys()
-        .filter(|path| excluded_in(files, path) || build_pdf.is(path))
+        .filter(|path| excluded_in(files, path, ignore) || build_pdf.is(path))
         .cloned()
         .collect();
+    let mut ignored = BTreeMap::new();
     for path in left_out {
-        files.remove(&path);
+        match files.remove(&path) {
+            Some(entry) if ignore.is_ignored(&path) => {
+                ignored.insert(path, entry);
+            }
+            _ => {}
+        }
     }
+    ignored
 }
 
 /// What a build writes beside a `.tex` under a name only that `.tex` gives
@@ -160,9 +178,11 @@ fn is_generated_bibliography(path: &str, has: impl Fn(&str) -> bool) -> bool {
 }
 
 /// The files of a project snapshot that take part in sync.
-pub(super) fn syncable(mut files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn syncable(
+    mut files: BTreeMap<String, Vec<u8>>, ignore: &OverleafIgnore,
+) -> BTreeMap<String, Vec<u8>> {
     let left_out: Vec<String> =
-        files.keys().filter(|path| excluded_in(&files, path)).cloned().collect();
+        files.keys().filter(|path| excluded_in(&files, path, ignore)).cloned().collect();
     for path in left_out {
         files.remove(&path);
     }
@@ -184,8 +204,15 @@ fn is_compiled_pdf(path: &str, has: impl Fn(&str) -> bool) -> bool {
     }
 }
 
+mod build_inputs;
 mod build_pdf;
+mod overleafignore;
+pub use build_inputs::build_files_left_out;
 pub(super) use build_pdf::BuildPdf;
+mod set_aside;
+pub use overleafignore::{exclude_from_overleaf, include_in_overleaf, OverleafIgnore, IGNORE_FILE};
+pub use set_aside::{is_conflict_copy, restore_set_aside};
+pub(super) use set_aside::{set_aside_path, write_set_aside};
 
 /// Paths (forward-slash relative) that never participate in sync, whatever
 /// else the project holds.
@@ -200,6 +227,8 @@ pub(super) fn is_excluded(path: &str) -> bool {
     in_app_folder
         || is_transient_pdf_render_path(path)
         || path == ".gitignore"
+        // The writer's own sync rules (`overleafignore`), never a co-author's.
+        || path.eq_ignore_ascii_case(IGNORE_FILE)
         || file_name == ".DS_Store"
         // `ProjectDir::atomic_write`'s temporary, caught before its rename.
         || crate::util::is_atomic_write_temporary(file_name)
@@ -212,56 +241,6 @@ pub(super) fn is_excluded(path: &str) -> bool {
         || is_build_output(path)
         // minted's or the svg package's compile cache, which Overleaf writes again.
         || crate::util::in_package_cache_folder(path)
-}
-
-/// A file this app set aside during a conflict, by the name it gave it.
-///
-/// Shared with the project module, which must never choose one of these as the
-/// document to compile — they are byte-identical to the real file at the
-/// moment they are made, so the mistake is invisible until an edit goes
-/// missing from the PDF.
-pub fn is_conflict_copy(file_name: &str) -> bool {
-    file_name.contains(" (local conflict ")
-}
-
-/// Where the side a conflict took off a path is kept: never beside the file,
-/// where it would join the project (a second `main.tex` in the tree, a
-/// second PDF the build might pick), but in Lattice's own folder, which never
-/// syncs. Grouped by the minute, each under its project path; a second
-/// conflict in the same minute takes the first free numbered folder
-/// (`… 2`), since writing over an earlier copy would lose it.
-pub(super) const SET_ASIDE_DIR: &str = ".research/overleaf-conflicts";
-
-pub(super) fn set_aside_path(path: &str, stamp: &str, taken: impl Fn(&str) -> bool) -> String {
-    let at = |label: &str| format!("{SET_ASIDE_DIR}/{label}/{path}");
-    let first = at(stamp);
-    if !taken(&first) {
-        return first;
-    }
-    (2..).map(|n| at(&format!("{stamp} {n}"))).find(|name| !taken(name)).unwrap_or(first)
-}
-
-/// Keep `bytes` at `at` (a [`set_aside_path`]), out of the versions timeline
-/// as the base copies are.
-pub(super) fn write_set_aside(root: &Path, at: &str, bytes: &[u8]) -> Result<(), String> {
-    write_local_file(root, at, bytes)?;
-    write_local_file(root, &format!("{SET_ASIDE_DIR}/.gitignore"), b"*\n")
-}
-
-/// Put the copy a conflict set aside (`set_aside`, as the sync reported it)
-/// back on `path`. The next sync sends it up as the local edit it then is.
-pub fn restore_set_aside(root: &Path, set_aside: &str, path: &str) -> Result<(), String> {
-    validate_inventory_path(path)?;
-    validate_inventory_path(set_aside)?;
-    let kept_for = set_aside.strip_prefix(SET_ASIDE_DIR).and_then(|rest| rest.strip_prefix('/'));
-    let names_path =
-        kept_for.and_then(|rest| rest.split_once('/')).is_some_and(|(_, kept)| kept == path);
-    if !names_path {
-        return Err(format!("{set_aside} is not a copy Overleaf sync set aside for {path}."));
-    }
-    let bytes = fs::read(disk_path(root, set_aside))
-        .map_err(|e| format!("Could not read the copy set aside for {path}: {e}"))?;
-    write_local_file(root, path, &bytes)
 }
 
 pub(super) fn has_conflict_markers(bytes: &[u8]) -> bool {
@@ -315,6 +294,7 @@ pub(super) fn read_local_files(root: &Path) -> Result<LocalFiles, String> {
     let mut local =
         LocalFiles { files: BTreeMap::new(), oversized: Vec::new(), rejected: Vec::new() };
     let build_pdf = BuildPdf::of(root);
+    let ignore = OverleafIgnore::of(root);
     let walker = walkdir::WalkDir::new(root).into_iter().filter_entry(|e| {
         let name = e.file_name().to_string_lossy();
         e.depth() == 0
@@ -332,6 +312,7 @@ pub(super) fn read_local_files(root: &Path) -> Result<LocalFiles, String> {
             continue;
         };
         if is_excluded(&rel)
+            || ignore.is_ignored(&rel)
             || build_pdf.is(&rel)
             || is_generated_beside_source(&rel, |source| disk_path(root, source).is_file())
         {
@@ -366,9 +347,16 @@ pub(super) fn local_files_changed(
 ) -> Result<bool, String> {
     let local = read_local_files(root)?.files;
     let build_pdf = BuildPdf::of(root);
+    let ignore = OverleafIgnore::of(root);
+    // New rules are a change here: the sync that applies them must run.
+    if state.ignore_rules.as_deref() != ignore.fingerprint() {
+        return Ok(true);
+    }
     let tracked_count = (state.files.keys())
         .filter(|path| {
-            !excluded_in(&state.files, path) && !build_pdf.is(path) && !live.contains(*path)
+            !excluded_in(&state.files, path, &ignore)
+                && !build_pdf.is(path)
+                && !live.contains(*path)
         })
         .count();
     let local_count = local.keys().filter(|path| !live.contains(*path)).count();
@@ -568,8 +556,11 @@ mod tests {
         let figure = ["figures/plot.tex", "figures/plot.pdf"];
         let files: BTreeMap<String, ()> =
             names.iter().chain(&figure).map(|name| (name.to_string(), ())).collect();
-        let left_out: Vec<&str> =
-            files.keys().map(String::as_str).filter(|path| excluded_in(&files, path)).collect();
+        let left_out: Vec<&str> = files
+            .keys()
+            .map(String::as_str)
+            .filter(|path| excluded_in(&files, path, &OverleafIgnore::default()))
+            .collect();
         assert_eq!(left_out, ["Paper.PDF", "main.pdf"]);
     }
 
@@ -590,13 +581,16 @@ mod tests {
             "paper/acs-main.bib",
         ];
         let files: BTreeMap<String, ()> = names.iter().map(|name| (name.to_string(), ())).collect();
-        let left_out: Vec<&str> =
-            files.keys().map(String::as_str).filter(|path| excluded_in(&files, path)).collect();
+        let left_out: Vec<&str> = files
+            .keys()
+            .map(String::as_str)
+            .filter(|path| excluded_in(&files, path, &OverleafIgnore::default()))
+            .collect();
         assert_eq!(left_out, ["acs-main.bib", "main-blx.bib", "paper/acs-article.bib"]);
 
         // A table that agreed on one before this rule drops it, and keeps the rest.
         let mut table = files.clone();
-        retain_syncable(&mut table, &BuildPdf::default());
+        retain_syncable(&mut table, &BuildPdf::default(), &OverleafIgnore::default());
         assert!(!table.contains_key("acs-main.bib"));
         assert!(table.contains_key("refs.bib") && table.contains_key("acs-refs.bib"));
     }

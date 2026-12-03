@@ -53,6 +53,9 @@ mod chat;
 mod documents;
 pub use documents::OverleafSaveState;
 mod finished;
+mod hosts;
+pub use hosts::{link_matches_session, open_on_overleaf};
+mod ignore;
 mod live;
 mod pause;
 mod presence;
@@ -94,50 +97,6 @@ pub struct LinkFor {
     pub active: bool,
 }
 
-/// Whether two Overleaf hosts are the same server (`overleafHostsMatch`).
-pub fn hosts_match(left: &str, right: &str) -> bool {
-    let canonical = |value: &str| {
-        let trimmed = value.trim().trim_end_matches('/');
-        if trimmed.is_empty() {
-            return String::new();
-        }
-        let lower = trimmed.to_lowercase();
-        let rest = lower
-            .strip_prefix("https://")
-            .map(|rest| ("https:", rest))
-            .or_else(|| lower.strip_prefix("http://").map(|rest| ("http:", rest)))
-            .unwrap_or(("https:", lower.as_str()));
-        let host = rest.1.split(['/', '?', '#']).next().unwrap_or_default();
-        format!("{}//{host}", rest.0)
-    };
-    canonical(left) == canonical(right)
-}
-
-/// A link with no host of its own uses the session's
-/// (`overleafLinkMatchesSession`).
-pub fn link_matches_session(session_host: &str, link_host: &str) -> bool {
-    link_host.trim().is_empty() || hosts_match(session_host, link_host)
-}
-
-/// The project's page on Overleaf, in the browser.
-pub fn open_on_overleaf(link: &OverleafLink, cx: &mut App) {
-    let host = link.host.trim().trim_end_matches('/');
-    if host.is_empty() {
-        notices::error(
-            t!("Could not open the project because its Overleaf host is invalid."),
-            "",
-            cx,
-        );
-        return;
-    }
-    let id: String = link
-        .project_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    cx.open_url(&format!("{host}/project/{id}"));
-}
-
 /// What the bridge tells the window.
 pub enum OverleafBridgeEvent {
     /// A sync brought files in (or deleted some): the PDF should follow.
@@ -150,6 +109,9 @@ pub enum OverleafBridgeEvent {
     PresenceChanged,
     /// A paused link was resumed and may sync again (`pause`).
     Resumed,
+    /// The project's `.overleafignore` or its link changed: what the tree
+    /// badges as not syncing may have too (`ignore`).
+    RulesChanged,
 }
 
 #[derive(Clone, Default)]
@@ -208,6 +170,10 @@ pub struct OverleafBridge {
     /// Files the writer chose to keep on Overleaf when asked, for the
     /// session: the safe side of forgetting is a file left on Overleaf.
     declined_deletes: HashSet<(PathBuf, String)>,
+    /// The project's `.overleafignore`, read again whenever it changes.
+    ignore: lattice_core::overleaf::OverleafIgnore,
+    /// The files the build reads that the rules leave out, as last warned.
+    warned_build_files: Vec<String>,
     sync_task: Option<Task<()>>,
     /// The running sync's entry in the log.
     sync_trace: Option<crate::app_log::trace::Trace>,
@@ -282,6 +248,8 @@ impl OverleafBridge {
             rate_limits: 0,
             cooldown_task: None,
             declined_deletes: HashSet::new(),
+            ignore: Default::default(),
+            warned_build_files: Vec::new(),
             sync_task: None,
             sync_trace: None,
             sync_waiters: Vec::new(),
@@ -409,7 +377,9 @@ impl OverleafBridge {
         self.toasted_failure = None;
         self.rejoined = false;
         self.whole_files = Default::default();
+        self.warned_build_files.clear();
         self.stop(cx);
+        self.read_rules(cx);
         self.reload_link(cx);
     }
 
@@ -501,6 +471,8 @@ impl OverleafBridge {
                 {
                     cx.emit(OverleafBridgeEvent::Resumed);
                 }
+                cx.emit(OverleafBridgeEvent::RulesChanged);
+                this.check_build_files(cx);
                 cx.notify();
             })
             .ok();
@@ -809,24 +781,5 @@ impl OverleafBridge {
     /// Whether `root` is still the project this window shows.
     pub(super) fn is_current(&self, root: &Path) -> bool {
         self.root.as_deref() == Some(root)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hosts_match_by_scheme_and_host_alone() {
-        assert!(hosts_match("https://www.overleaf.com", "www.overleaf.com/"));
-        assert!(hosts_match(
-            "HTTPS://WWW.Overleaf.com/project",
-            "https://www.overleaf.com"
-        ));
-        assert!(!hosts_match(
-            "https://www.overleaf.com",
-            "https://overleaf.example.edu"
-        ));
-        assert!(link_matches_session("https://www.overleaf.com", ""));
     }
 }

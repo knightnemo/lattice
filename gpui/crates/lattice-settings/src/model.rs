@@ -7,6 +7,8 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::Accent;
+
 /// The interface size steps of Settings › Appearance (`interface-scale.ts`).
 pub const INTERFACE_SCALE_STEPS: [f32; 5] = [0.9, 1.0, 1.1, 1.2, 1.35];
 pub const INTERFACE_SCALE_RANGE: (f32, f32) = (0.9, 1.35);
@@ -198,60 +200,6 @@ choice!(
     LatexView { Source = "source", Visual = "visual" } default Source
 );
 
-/// An accent preset, a custom colour as lowercase `#rrggbb`, or the chosen
-/// theme's own accent (`"theme"`, decision L13).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Accent {
-    Preset(AccentPreset),
-    Custom(String),
-    Theme,
-}
-
-impl Default for Accent {
-    fn default() -> Self {
-        Accent::Preset(AccentPreset::default())
-    }
-}
-
-impl Accent {
-    pub fn tag(&self) -> &str {
-        match self {
-            Accent::Preset(preset) => preset.tag(),
-            Accent::Custom(hex) => hex,
-            Accent::Theme => "theme",
-        }
-    }
-
-    /// A stored accent (`normalizeAccent`), or `None` when it is neither a
-    /// preset nor a hex colour.
-    pub fn parse(value: &str) -> Option<Accent> {
-        if let Some(preset) = AccentPreset::from_tag(value) {
-            return Some(Accent::Preset(preset));
-        }
-        if value == "theme" {
-            return Some(Accent::Theme);
-        }
-        let hex = value.strip_prefix('#')?;
-        (hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
-            .then(|| Accent::Custom(value.to_ascii_lowercase()))
-    }
-
-    /// The custom colour's channels, 0–255.
-    pub fn custom_rgb(&self) -> Option<[u8; 3]> {
-        let Accent::Custom(hex) = self else {
-            return None;
-        };
-        let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
-        Some([channel(1)?, channel(3)?, channel(5)?])
-    }
-}
-
-impl Serialize for Accent {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.tag())
-    }
-}
-
 /// The Tauri app's `AppearanceSettings`, field for field.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,6 +223,10 @@ pub struct Appearance {
     pub editor_keymap: EditorKeymap,
     /// Settings › Editor & builds › Check spelling (`editorSpellcheck`).
     pub editor_spellcheck: bool,
+    /// Settings › Editor & builds › Smart punctuation (`smartTypography`,
+    /// GPUI only): the visual Markdown editor curls typed quotes and makes
+    /// dashes and ellipses. Off unless chosen.
+    pub smart_typography: bool,
     /// The most document tabs the window keeps open (`maxOpenTabs`), 0 for
     /// no limit. Past it the least recently used tab closes, never a pinned
     /// one or one with unsaved changes (`shell/tab_policy.rs`).
@@ -307,6 +259,7 @@ impl Default for Appearance {
             agent_font_size: AGENT_FONT_SIZE,
             editor_keymap: EditorKeymap::Default,
             editor_spellcheck: true,
+            smart_typography: false,
             max_open_tabs: 0,
             interface_sounds: true,
             // Clear of the PDF toolbar and the build's diagnostics card,
@@ -489,6 +442,7 @@ impl Appearance {
             editor_keymap: choice(field("editorKeymap"), defaults.editor_keymap),
             // Absent means "never chose"; only an explicit false turns it off.
             editor_spellcheck: field("editorSpellcheck") != Some(&Value::Bool(false)),
+            smart_typography: field("smartTypography") == Some(&Value::Bool(true)),
             max_open_tabs: super::tab_limit::read(field("maxOpenTabs")),
             interface_sounds: field("interfaceSounds") != Some(&Value::Bool(false)),
             toast_position: choice(field("toastPosition"), defaults.toast_position),
@@ -645,6 +599,9 @@ mod tests {
         assert!(appearance.editor_spellcheck);
         let off = Appearance::from_value(&serde_json::json!({ "editorSpellcheck": false }), false);
         assert!(!off.editor_spellcheck);
+        assert!(!appearance.smart_typography);
+        let smart = Appearance::from_value(&serde_json::json!({ "smartTypography": true }), false);
+        assert!(smart.smart_typography);
     }
 
     #[test]

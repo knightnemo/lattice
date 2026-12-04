@@ -123,6 +123,7 @@ impl Shell {
             pdf_window: self.pdf.read(cx).is_detached(),
             agent_window: self.agent.panel.read(cx).is_detached(),
             theme: crate::settings::get(cx).theme_preference,
+            typewriter: crate::settings::get(cx).appearance.typewriter_mode,
         }
     }
 
@@ -392,6 +393,12 @@ impl Shell {
             .on_action(cx.listener(|_, _: &ThemeSystem, _, cx| {
                 crate::settings::update(cx, |settings| {
                     settings.theme_preference = lattice_settings::ThemePreference::System
+                })
+            }))
+            // Settings › Editor & builds › Typewriter mode.
+            .on_action(cx.listener(|_, _: &ToggleTypewriterMode, _, cx| {
+                crate::settings::update_appearance(cx, |appearance| {
+                    appearance.typewriter_mode = !appearance.typewriter_mode
                 })
             }))
             // The interface size: every window takes it, and this one raises

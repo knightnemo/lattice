@@ -66,6 +66,13 @@
   font-synthesis: style;
 }
 
+/* Typewriter mode (typewriter.ts), where the host turns it on: room above the
+   first line and below the last, so either can reach the middle of the pane.
+   A document that cannot be edited never centres, so it keeps its margins. */
+[data-typewriter] .lx-md-editor .lx-md-surface[contenteditable="true"] {
+  padding-block: 50vh;
+}
+
 /* CJK spacing and punctuation width, drawn only (cjk-spacing.ts). Code keeps
    its characters' own widths. */
 .lx-md-editor .lx-md-surface[data-cjk-spacing="css"] { text-autospace: normal; }

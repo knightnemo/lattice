@@ -97,6 +97,7 @@ actions!(
         LargerInterface,
         SmallerInterface,
         ResetInterfaceSize,
+        ToggleTypewriterMode,
         NextProject,
         PreviousProject,
         CloseProject,
@@ -181,6 +182,8 @@ pub struct CommandContext {
     pub agent_window: bool,
     /// The theme the writer chose.
     pub theme: lattice_settings::ThemePreference,
+    /// Typewriter mode is on (Settings › Editor & builds).
+    pub typewriter: bool,
 }
 
 /// One row of the table.
@@ -576,7 +579,7 @@ pub fn commands(context: &CommandContext) -> Vec<Command> {
         submission::insert_commands(context, &mut out);
     }
     projects::project_commands(context, &mut out);
-    appearance::appearance_commands(context.theme, &mut out);
+    appearance::appearance_commands(context.theme, context.typewriter, &mut out);
     // The registered parts' rows (`parts`): after the table's own, which
     // keep their order in each section.
     super::parts::commands(context, &mut out);

@@ -22,7 +22,8 @@
  * embedded Agent.
  *
  * Host to page:
- *   agent:open        { surface, projectRoot, locale, visible, appearance, git?, thread? }   on every ready
+ *   agent:open        { surface, projectRoot, locale, visible, appearance, git?, thread? }   on every ready;
+ *                                            projectRoot is null only for `settings`, on MCP's page
  *   agent:visible     { visible }            the panel shown or hidden
  *   agent:opened                             the panel was brought forward
  *   agent:workspace   { … }                  what the writer is working in (useAgentContext's inputs)
@@ -33,9 +34,8 @@
  *                                            as the Tauri backend emits them
  *   agent:pointer                            the pointer is over the app, not the page
  *   agent:notify-action { id, action }       a Synara notification's button, pressed in GPUI
- *   agent:settings-layout { compact, section, label }  Settings' compact insets and the Synara page
- *                                            on screen (providers, integrations, skills, usage), for `settings`
- *   agent:settings-target { target }         a place on Settings › Providers to reveal
+ *   agent:settings-…, agent:mcp-host         Settings' layout, reveals and MCP's host section,
+ *                                            for `settings` (`settings.tsx`)
  *   host:outside-pointerdown                 a press in the app (the bridge's)
  *   agent:deck-request { kind, deckPath }    Open Slide's request for the composer
  *   agent:files-changed { paths }            the project watcher's burst (`library.ts`)
@@ -55,6 +55,7 @@
  *   agent:open-path   { path }               a project file the Agent named
  *   agent:open-review { threadId, turnId }   a turn's review, or null for the working tree
  *   agent:open-settings { target? }          Settings › Providers
+ *   agent:mcp-host-action { … }              a press in MCP's host section (`settings.tsx`)
  *   agent:clear-selection
  *   agent:minimum-width { width }
  *   agent:history     { … }                  the Agent's checkpoint history (its thread kept
@@ -76,7 +77,7 @@ import { msg } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import { ExternalLink, X } from "lucide-react";
 import { mount, activateLocale } from "../shared/boot";
-import { SettingsSurface, type SettingsLayout } from "./settings";
+import { SettingsSurface, useMcpHost, useSettingsLayout } from "./settings";
 // Trellis's rules for the hosts its panels lay these surfaces in
 // (`.trellis-agent-host`, `.trellis-tool-host > .trellis-docked-drawer`).
 import "../../../src/trellis/trellis.css";
@@ -124,7 +125,8 @@ type GitState = { view: AgentGitWorkspaceView; turnReview: AgentTurnReview | nul
 
 type AgentOpen = {
   surface: Surface;
-  projectRoot: string;
+  /** Null only for Settings, whose MCP page shows the app's section without a project. */
+  projectRoot: string | null;
   /** The folder above the project the Agent works in, when the project gave it one (lattice#1293). */
   agentRoot?: string | null;
   locale: Locale;
@@ -215,7 +217,7 @@ const noop = () => undefined;
 type DeckRequest = { request: OpenSlideAgentRequest; nonce: number };
 
 function Agent({ opened, workspace, readFolders, visible, appearance, git, overleaf, deckRequest, takeDeckRequest }: {
-  opened: AgentOpen;
+  opened: AgentOpen & { projectRoot: string };
   workspace: Workspace;
   readFolders: readonly string[];
   visible: boolean;
@@ -521,6 +523,11 @@ function Agent({ opened, workspace, readFolders, visible, appearance, git, overl
   );
 }
 
+/** Narrowed without a copy, so the Agent's effects keep the one `opened` they were given. */
+function hasProject(open: AgentOpen): open is AgentOpen & { projectRoot: string } {
+  return open.projectRoot !== null;
+}
+
 function AgentIsland() {
   const [opened, setOpened] = useState<AgentOpen | null>(null);
   const [ready, setReady] = useState(false);
@@ -528,7 +535,8 @@ function AgentIsland() {
   const [workspace, setWorkspace] = useState<Workspace>(EMPTY_WORKSPACE);
   const [appearance, setAppearance] = useState<Appearance>({ translucency: "subtle", translucent: false, accent: "graphite" });
   const [git, setGit] = useState<GitState>({ view: "changes", turnReview: null, remoteUrl: null });
-  const [settings, setSettings] = useState<SettingsLayout>({ compact: false, section: "providers", label: null, target: null });
+  const settings = useSettingsLayout();
+  const mcpHost = useMcpHost();
   const [overleaf, setOverleaf] = useState<OverleafState>(NOT_LINKED);
   const [readFolders, setReadFolders] = useState<readonly string[]>([]);
   const [deckRequest, setDeckRequest] = useState<DeckRequest | null>(null);
@@ -543,7 +551,8 @@ function AgentIsland() {
     const stops = [
       bridge.on("agent:open", (payload) => {
         const open = payload as AgentOpen;
-        if (open.thread) persistSynaraThread((open.surface === "agent" ? open.agentRoot : null) ?? open.projectRoot, open.thread);
+        const threadRoot = (open.surface === "agent" ? open.agentRoot : null) ?? open.projectRoot;
+        if (open.thread && threadRoot) persistSynaraThread(threadRoot, open.thread);
         setOpened(open);
         setOverleaf(NOT_LINKED);
         setReadFolders([]);
@@ -571,19 +580,6 @@ function AgentIsland() {
       bridge.on("agent:workspace", (payload) => setWorkspace({ ...EMPTY_WORKSPACE, ...(payload as Partial<Workspace>) })),
       bridge.on("agent:appearance", (payload) => setAppearance(payload as Appearance)),
       bridge.on("agent:git", (payload) => setGit((current) => ({ ...current, ...(payload as Partial<GitState>) }))),
-      bridge.on("agent:settings-layout", (payload) => {
-        const layout = (payload ?? {}) as { compact?: unknown; section?: unknown; label?: unknown };
-        setSettings((current) => ({
-          ...current,
-          compact: Boolean(layout.compact),
-          section: typeof layout.section === "string" ? layout.section : current.section,
-          label: typeof layout.label === "string" ? layout.label : current.label,
-        }));
-      }),
-      bridge.on("agent:settings-target", (payload) => {
-        const target = (payload as { target?: unknown } | null)?.target;
-        if (typeof target === "string") setSettings((current) => ({ ...current, target: { target } }));
-      }),
       bridge.on("agent:locale", (payload) => {
         const locale = (payload as { locale: Locale }).locale;
         void switchLocale(locale).then(() => setOpened((current) => current && { ...current, locale }));
@@ -605,16 +601,18 @@ function AgentIsland() {
   if (opened.surface === "settings") {
     return (
       <SettingsSurface
-        key={opened.projectRoot}
+        key={opened.projectRoot ?? ""}
         projectRoot={opened.projectRoot}
         locale={opened.locale}
         theme={theme}
         tint={tint}
         appearance={appearance}
         layout={settings}
+        mcpHost={mcpHost}
       />
     );
   }
+  if (!hasProject(opened)) return null;
   return <Agent key={`${opened.surface}\n${opened.projectRoot}`} opened={opened} workspace={workspace} readFolders={readFolders} visible={visible} appearance={appearance} git={git} overleaf={overleaf} deckRequest={deckRequest} takeDeckRequest={takeDeckRequest} />;
 }
 

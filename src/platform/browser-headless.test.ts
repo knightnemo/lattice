@@ -130,6 +130,13 @@ describe("a tab of a headless host", () => {
     expect(relayed(socket)).toEqual([]);
   });
 
+  it("refuses the Import files panel, which the host would open on its own display", async () => {
+    const { socket, invoke } = await loadTab({ headless: true });
+    await expect(invoke("choose_import_entries", { title: "Choose files and folders to import into figures", prompt: "Import" }))
+      .rejects.toThrow("This Lattice runs without a desktop, so it cannot show a file picker on its computer.");
+    expect(relayed(socket)).toEqual([]);
+  });
+
   it("refuses Overleaf's sign-in window, which would open on the host's display", async () => {
     const { socket, invoke } = await loadTab({ headless: true });
     await expect(invoke("overleaf_begin_login", { title: "Sign in to Overleaf", backLabel: "Back" }))

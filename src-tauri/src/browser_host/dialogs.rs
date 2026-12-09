@@ -88,6 +88,16 @@ const NOT_A_BROWSER_WORKSPACE: &str = "Browser dialogs are only available to a b
 const NO_DESKTOP_FILE_PICKER: &str =
     "This Lattice runs without a desktop, so it cannot show a file picker on its computer.";
 
+/// Refuse a panel the host shows through another command than these, such as
+/// Import files… (`choose_import_entries`), on a headless host, for the same
+/// reason these refuse theirs. Its tab refuses first (browser-headless.ts).
+pub(crate) fn require_file_picker() -> Result<(), String> {
+    if crate::browser_host::launched_headless() {
+        return Err(NO_DESKTOP_FILE_PICKER.to_string());
+    }
+    Ok(())
+}
+
 /// Why the window labelled `label` may not open a panel, if it may not.
 fn browser_dialog_refusal(label: &str, headless: bool) -> Option<&'static str> {
     if !label.starts_with("browser-") {

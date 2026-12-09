@@ -64,6 +64,10 @@ export const HEADLESS_COMMANDS = new Map<string, (args: Record<string, unknown>)
   // treat null as Cancel, so the tab says why and answers as Cancel.
   ["plugin:dialog|open", noFilePicker],
   ["plugin:dialog|save", noFilePicker],
+  // Import files… asks the host for a panel of its own; its caller shows why it failed.
+  ["choose_import_entries", () => {
+    throw new Error(message("no-file-picker"));
+  }],
   ["overleaf_begin_login", () => {
     throw new Error(message("no-sign-in-window"));
   }],

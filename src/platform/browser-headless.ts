@@ -7,14 +7,14 @@
  * show the host's files and folders, a file picker or Overleaf's sign-in
  * window, saying why. Projects open in this tab
  * (`open_project_window`'s `openHere`). Only a host started
- * that way says `headless` in its session reply, and a tab of any other host
- * never loads this module.
+ * that way says `headless` in its session reply, and only then does the
+ * relay (browser-relay.ts) answer these rather than send them to the host.
+ * This module loads with the relay, off the page's startup path.
  */
 import { runtimeText } from "./browser-runtime";
 
-// Bootstrap text like browser-runtime.ts's, kept here so only a headless
-// host's tab loads it. The first is the host's own NO_DESKTOP_APPS
-// (browser_host.rs).
+// Bootstrap text like browser-runtime.ts's, kept here off the startup path.
+// The first is the host's own NO_DESKTOP_APPS (browser_host.rs).
 /* eslint-disable lingui/no-unlocalized-strings -- self-translated bootstrap text, Tauri command names, the dialog plugin's button names */
 const MESSAGES = {
   "no-desktop": [
@@ -61,9 +61,11 @@ export const HEADLESS_COMMANDS = new Map<string, (args: Record<string, unknown>)
   // The native dialog would open on the host's hidden display and wait there.
   ["plugin:dialog|message", answerMessage],
   // So would a file picker. Most callers log a failure without showing it, and
-  // treat null as Cancel, so the tab says why and answers as Cancel.
-  ["plugin:dialog|open", noFilePicker],
-  ["plugin:dialog|save", noFilePicker],
+  // treat null as Cancel, so the tab says why and answers as Cancel. The relay
+  // sees the plugin's open and save under the host commands the runtime sends
+  // them as (BROWSER_DIALOG_COMMANDS in browser-runtime.ts).
+  ["browser_dialog_open", noFilePicker],
+  ["browser_dialog_save", noFilePicker],
   // Import files… asks the host for a panel of its own; its caller shows why it failed.
   ["choose_import_entries", () => {
     throw new Error(message("no-file-picker"));

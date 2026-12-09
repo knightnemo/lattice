@@ -4,7 +4,6 @@ export { BrowserEventRegistry } from "./browser-events";
 export { encodeBridgeValue, decodeBridgeValue } from "./browser-bridge-value";
 import { APPEARANCE_KEY, loadThemePreference, systemTheme } from "../settings/app-settings";
 import { BROWSER_ENTRY_PORT } from "./flavor";
-import { markHeadlessHost } from "./headless-host";
 
 type Callback = (payload: unknown) => void;
 
@@ -297,18 +296,12 @@ async function installBrowserRuntime(config: BrowserRuntimeConfig): Promise<void
     return id;
   };
   const events = new BrowserEventRegistry(runCallback);
-  // Loaded before the first invoke, which may need to open a link while the
-  // click that asked for it still counts.
-  const headless = config.headless ? await import("./browser-headless") : null;
-  if (headless) markHeadlessHost();
   const relay = new BrowserRelay(config, callbacks);
   mirrorLocalStorage(relay);
 
   const invoke = async (command: string, args: unknown = {}, options?: unknown) => {
     const local = LOCAL_COMMANDS.get(command);
     if (local) return local(args as { value?: unknown });
-    const tabCommand = headless?.HEADLESS_COMMANDS.get(command);
-    if (tabCommand) return tabCommand(args as Record<string, unknown>);
     const dialog = BROWSER_DIALOG_COMMANDS.get(command);
     if (dialog) return relay.invoke(dialog, args, options);
     if (command === "plugin:event|listen") {

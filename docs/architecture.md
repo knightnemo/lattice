@@ -349,7 +349,7 @@ surprising fact about this backend.
 
 Sizes by area (lines, tests included): `project` ~6.3k · `papers` ~4.8k ·
 `overleaf` ~4.2k · `citation_audit` ~3.3k · `overleaf_rt` ~3.0k · `ipc` ~2.5k ·
-`browser_host` ~1.9k · `latex` ~1.5k · `tex_setup` ~1.0k · everything else
+`browser_host` ~2.4k · `latex` ~1.5k · `tex_setup` ~1.0k · everything else
 under 1,000.
 
 **Hubs** (by number of modules that depend on them):

@@ -76,7 +76,9 @@ export const HEADLESS_COMMANDS = new Map<string, (args: Record<string, unknown>)
 ]);
 
 function noFilePicker(): null {
-  window.alert(message("no-file-picker"));
+  // A toast, as the app reports every other failure, not an alert that stops
+  // the page; the app's notifier is already loaded by the time a picker opens.
+  void import("../telemetry/app-notify").then(({ notifyWarning }) => notifyWarning("Files", message("no-file-picker")));
   return null;
 }
 

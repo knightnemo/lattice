@@ -123,10 +123,17 @@ describe("a tab of a headless host", () => {
     const { socket } = await loadTab({ headless: true });
     const { open: openDialog, save } = await import("@tauri-apps/plugin-dialog");
     const alerted = vi.spyOn(window, "alert").mockReturnValue(undefined);
+    const { clearAppLogs, getAppLogEntry, getVisibleAppToastIds } = await import("../telemetry/app-log-store");
+    clearAppLogs();
+    const toasts = () => getVisibleAppToastIds().map((id) => getAppLogEntry(id)?.title);
+    const refusal = "This Lattice runs without a desktop, so it cannot show a file picker on its computer.";
+    // Each says why in a toast, as the app reports other failures, not in an alert that stops the page.
     await expect(openDialog({ directory: true, title: "Open a LaTeX project" })).resolves.toBeNull();
+    await vi.waitFor(() => expect(toasts()).toEqual([refusal]));
+    clearAppLogs();
     await expect(save({ defaultPath: "paper.zip" })).resolves.toBeNull();
-    expect(alerted).toHaveBeenCalledTimes(2);
-    expect(alerted).toHaveBeenLastCalledWith("This Lattice runs without a desktop, so it cannot show a file picker on its computer.");
+    await vi.waitFor(() => expect(toasts()).toEqual([refusal]));
+    expect(alerted).not.toHaveBeenCalled();
     expect(relayed(socket)).toEqual([]);
   });
 

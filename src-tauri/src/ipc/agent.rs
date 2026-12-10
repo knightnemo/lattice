@@ -31,10 +31,10 @@ pub async fn synara_ensure_ready(
 
 #[tauri::command]
 pub fn synara_open_skills_folder(app: AppHandle) -> Result<(), String> {
+    crate::browser_host::require_desktop()?;
     let skills_dir =
         app.path().app_data_dir().map_err(|error| error.to_string())?.join("synara").join("skills");
     std::fs::create_dir_all(&skills_dir).map_err(|error| error.to_string())?;
-    crate::browser_host::require_desktop()?;
     app.opener()
         .open_path(skills_dir.to_string_lossy().into_owned(), None::<String>)
         .map_err(|error| error.to_string())
